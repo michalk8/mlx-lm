@@ -175,6 +175,8 @@ class Engine:
 
     def cancel(self, handle: int) -> None:
         """Stop a request; it ends with ``FinishReason.CANCELLED``."""
+        if self._worker.rank != 0:
+            raise RuntimeError("Only rank 0 takes requests.")
         # An engine that stops ends all its requests itself.
         if self._status == EngineStatus.OK:
             self._add_command(_Cancel(handle))
@@ -184,6 +186,8 @@ class Engine:
         # A started engine stays NEW until its warm-up ends.
         is_open = self._status in (EngineStatus.NEW, EngineStatus.OK)
         if self._task is not None and is_open:
+            if self._worker.rank != 0:
+                raise RuntimeError("Only rank 0 can close a running engine.")
             self._status = EngineStatus.CLOSED
             # The last command: submit and cancel need the OK status.
             self._add_command(_Close())
@@ -218,9 +222,11 @@ class Engine:
         ended = False
         try:
             while True:
-                update = protocol.Update.from_events(await queue.get())
-                ended = update.end is not None
-                yield update
+                events = await queue.get()
+                ended = bool(events) and isinstance(
+                    events[-1], protocol.FinishedEvent | protocol.FailedEvent
+                )
+                yield protocol.Update.from_events(events)
                 if ended:
                     return
         finally:
@@ -244,10 +250,15 @@ class Engine:
                 self._status = EngineStatus.OK
         except asyncio.CancelledError:
             self._status = EngineStatus.CLOSED
+            # Run shut_down on the worker thread once warm_up finishes so any
+            # created generator and wired limit are released.
+            self._executor.submit(self._worker.shut_down, self._status)
             self._executor.shutdown(wait=False)
             return
         except BaseException as e:
-            self._fail(e)
+            _logger.exception("The engine failed to warm up.")
+            # The traceback frames hold the arrays of the failed warm-up.
+            self._fail(e.with_traceback(None))
             self._executor.shutdown(wait=False)
             return
         finally:
@@ -287,8 +298,11 @@ class Engine:
         idle = True
         while True:
             # The other ranks wait for rank 0 in the next step.
-            if idle and self._worker.rank == 0:
-                await self._wait_for_command()
+            if idle:
+                if self._worker.rank == 0:
+                    await self._wait_for_command()
+                else:
+                    self._last_step = None
             advance = loop.run_in_executor(self._executor, self._worker.advance)
             events, idle, closed = await advance
 
@@ -466,6 +480,7 @@ class _Worker:
             decode_concurrency=self._config.decode_concurrency,
             prefix_cache=prefix_cache,
             prefill_step_size=self._config.prefill_step_size,
+            group=self._group,
         )
         return vocab_size
 
@@ -701,11 +716,13 @@ def _check_request(request: protocol.Request, *, vocab_size: int) -> None:
         raise errors.InvalidRequestError(f"Unknown text state {text_state!r}.")
 
     previous = 0
-    for position, _ in request.checkpoints:
+    for position, kind in request.checkpoints:
         if not 0 < position < len(tokens) or position <= previous:
             raise errors.InvalidRequestError(
                 "Checkpoints must strictly increase inside the prompt."
             )
+        if kind not in protocol.CheckpointKind:
+            raise errors.InvalidRequestError(f"Unknown checkpoint kind {kind!r}.")
         previous = position
 
 

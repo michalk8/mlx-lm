@@ -38,6 +38,8 @@ class PrefixCache:
             )
         if max_bytes is not None and max_bytes < 0:
             raise ValueError(f"max_bytes can't be negative, but is {max_bytes}.")
+        if not eviction_order:
+            raise ValueError("eviction_order can't be empty.")
         self._max_sequences = max_sequences
         self._max_bytes = max_bytes
         self._group = group
@@ -49,7 +51,7 @@ class PrefixCache:
         """How many tokens of ``tokens`` ``restore`` would take from a kept copy."""
         if not self or not tokens:
             return 0
-        limit = self.agreed_max_rollback(cache)
+        limit = _agreed_max_rollback(cache, group=self._group)
         match = self._trie.search(tuple(tokens), max_rollback=limit)
         return 0 if match is None else match.length
 
@@ -62,7 +64,7 @@ class PrefixCache:
             return cache.allocate_sequence(), 0
 
         tokens = tuple(tokens)
-        limit = self.agreed_max_rollback(cache)
+        limit = _agreed_max_rollback(cache, group=self._group)
         match = self._trie.search(tokens, max_rollback=limit)
         if match is None:
             return cache.allocate_sequence(), 0
@@ -141,7 +143,7 @@ class PrefixCache:
         # Rolling back freely, it serves its prefixes: those of kinds that go no
         # later make way before anything is evicted.
         prefixes = self._trie.prefixes(tokens)
-        if prefixes and self.agreed_max_rollback(cache) is None:
+        if prefixes and _agreed_max_rollback(cache, group=self._group) is None:
             rank = kinds.index(kind)
             for prefix, prefix_entry in prefixes:
                 if kinds.index(prefix_entry.kind) <= rank:
@@ -162,11 +164,6 @@ class PrefixCache:
 
         # Evaluated, the copies don't hold the cache they came from.
         mx.async_eval(_arrays(contents))
-
-    def agreed_max_rollback(self, cache: ModelCache) -> int | None:
-        """How far ``cache`` rolls back on the most limited rank of ``group``;
-        None for no limit."""
-        return _agreed_max_rollback(cache, group=self._group)
 
     def __len__(self) -> int:
         return len(self._order)

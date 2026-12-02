@@ -83,7 +83,7 @@ def sample_batch(
 ) -> mx.array:
     """Sample every row, batching rows that share the same sampler object."""
     if all(sampler is samplers[0] for sampler in samplers):
-        return samplers[0](logprobs)
+        return samplers[0](logprobs).reshape(-1).astype(mx.uint32)
 
     # Group sequences sharing a sampler so each distinct sampler runs once.
     groups = {}
@@ -95,7 +95,11 @@ def sample_batch(
 
     results = [None] * len(samplers)
     for sampler, indices in groups.values():
-        group_tokens = sampler(logprobs[mx.array(indices, dtype=mx.int32)])
+        group_tokens = (
+            sampler(logprobs[mx.array(indices, dtype=mx.int32)])
+            .reshape(-1)
+            .astype(mx.uint32)
+        )
         for offset, index in enumerate(indices):
             results[index] = group_tokens[offset : offset + 1]
     return mx.concatenate(results, axis=0)

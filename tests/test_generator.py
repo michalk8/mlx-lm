@@ -429,6 +429,25 @@ class TestGenerator(unittest.TestCase):
             with self.assertRaises(ValueError):
                 generator.add(1, tokens=[1, 2])
 
+        # close() releases caches and wired limit even if synchronize raises.
+        with (
+            mock.patch(
+                "mlx_lm.utils.maybe_set_recommended_wired_limit", return_value=456
+            ),
+            mock.patch("mlx.core.set_wired_limit") as set_limit,
+        ):
+            generator = Generator(self.llama)
+            generator.add(1, tokens=[1, 2, 3, 4], max_tokens=2)
+            generator.step()
+            with mock.patch(
+                "mlx.core.synchronize", side_effect=RuntimeError("gpu fault")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "gpu fault"):
+                    generator.close()
+            self.assertEqual(len(generator), 0)
+            self.assertEqual(generator.nbytes, 0)
+            set_limit.assert_called_once_with(456)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,7 @@ class Generator:
         prefix_cache: PrefixCache | None = None,
         keep_kind: str | None = None,
         prefill_step_size: int = 2048,
+        group: mx.distributed.Group | None = None,
     ):
         if decode_concurrency < 1:
             raise ValueError(
@@ -83,12 +84,12 @@ class Generator:
         self._prefill_step_size = prefill_step_size
 
         probe = model.create_cache(token_storage=token_storage)
-        self._trimmable = (
-            prefix_cache.agreed_max_rollback(probe) is None
-            if prefix_cache is not None
-            else probe.max_rollback is None
+        self._trimmable = _agreed_all(probe.max_rollback is None, group=group)
+        self._decode_concurrency = (
+            decode_concurrency
+            if _agreed_all(_supports_batch(probe), group=group)
+            else 1
         )
-        self._decode_concurrency = decode_concurrency if _supports_batch(probe) else 1
 
         self._stream = mx.default_stream(mx.default_device())
         self._old_wired_limit = utils.maybe_set_recommended_wired_limit()
@@ -178,6 +179,7 @@ class Generator:
         self._closed = True
         try:
             mx.synchronize(self._stream)
+        finally:
             self._sequences.clear()
             self._waiting.clear()
             self._prefilling = None
@@ -186,7 +188,6 @@ class Generator:
             self._freed.clear()
             self._pending = None
             self._cancelled.clear()
-        finally:
             if self._old_wired_limit is not None:
                 mx.set_wired_limit(self._old_wired_limit)
                 self._old_wired_limit = None
@@ -658,6 +659,17 @@ class _Pending:
     handles: tuple[int, ...]
     tokens: mx.array
     logprobs: dict[int, tuple[mx.array, mx.array, mx.array]]
+
+
+def _agreed_all(flag: bool, *, group: mx.distributed.Group | None) -> bool:
+    if group is None:
+        return flag
+
+    # On the CPU, so as not to wait for work queued on the GPU.
+    agreed = mx.distributed.all_min(
+        mx.array(flag, dtype=mx.int32), group=group, stream=mx.cpu
+    )
+    return bool(agreed.item())
 
 
 def _supports_batch(probe: ModelCache) -> bool:

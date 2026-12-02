@@ -2022,7 +2022,11 @@ class TestPrefixCache(unittest.TestCase):
         for sequence in (-1, 1):
             with self.subTest(sequence=sequence), self.assertRaises(ValueError):
                 store.keep(prompt, cache=cache, sequence=sequence)
-        for arguments in ({"max_sequences": -1}, {"max_bytes": -1}):
+        for arguments in (
+            {"max_sequences": -1},
+            {"max_bytes": -1},
+            {"eviction_order": ()},
+        ):
             with self.subTest(**arguments), self.assertRaises(ValueError):
                 PrefixCache(**arguments)
 

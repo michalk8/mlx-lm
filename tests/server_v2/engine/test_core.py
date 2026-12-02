@@ -181,6 +181,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
             {"top_k": size},
             {"logit_bias": {size: 1.0}},
             {"state": "other"},
+            {"checkpoints": ((1, "bogus"),)},
         ]
         for kwargs in cases:
             with (

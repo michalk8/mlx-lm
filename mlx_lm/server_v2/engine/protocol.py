@@ -44,9 +44,10 @@ class Request:
     text_state: TextState | None = None
     parse_tool_calls: bool = True
 
-    def __post_init__(self):
-        # The caller can change a list after the submit: keep an immutable copy.
+    def __post_init__(self) -> None:
+        # The caller can change lists after the submit: keep immutable copies.
         object.__setattr__(self, "tokens", tuple(self.tokens))
+        object.__setattr__(self, "checkpoints", tuple(self.checkpoints))
 
 
 class FinishReason(enum.StrEnum):

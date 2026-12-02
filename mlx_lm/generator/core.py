@@ -272,12 +272,9 @@ class Generator:
         cached, joining = self._run_prefill(has_freed=bool(freed_indices))
         self._update_decode_cache(freed_indices, joining)
 
-        ran_handles = self._queue_decode()
+        self._queue_decode()
         new_tokens = self._collect_previous(
-            previous,
-            cancelled=cancelled,
-            completed=completed,
-            ran_handles=ran_handles,
+            previous, cancelled=cancelled, completed=completed
         )
         return Step(cached=cached, new_tokens=new_tokens)
 
@@ -402,25 +399,16 @@ class Generator:
         if prompt_end == 0:
             cache = self._ensure_decode_cache()
             index = cache.allocate_sequence()
-            sequence.num_cached = 0
-            sequence.num_prefilled = 0
-            self._prepare_for_decode(sequence)
-            self._decode_index[handle] = index
-            return True
+            num_cached = 0
+        else:
+            if self._prefix_cache is None or len(self._prefix_cache) == 0:
+                return False
+            cache = self._ensure_decode_cache()
+            prefix = sequence.tokens[:-1]
+            if self._prefix_cache.match_length(prefix, cache=cache) != prompt_end:
+                return False
+            index, num_cached = self._prefix_cache.restore(prefix, cache=cache)
 
-        if self._prefix_cache is None:
-            return False
-
-        cache = self._ensure_decode_cache()
-        if (
-            self._prefix_cache.match_length(sequence.tokens[:-1], cache=cache)
-            != prompt_end
-        ):
-            return False
-
-        index, num_cached = self._prefix_cache.restore(
-            sequence.tokens[:-1], cache=cache
-        )
         sequence.num_cached = num_cached
         sequence.num_prefilled = num_cached
         self._prepare_for_decode(sequence)
@@ -526,9 +514,9 @@ class Generator:
             sequence.token_buffer = sampling.TokenBuffer(sequence.tokens[:-1])
         sequence.next_token = mx.array([sequence.tokens[-1]], dtype=mx.uint32)
 
-    def _queue_decode(self) -> set[int]:
+    def _queue_decode(self) -> None:
         if not self._decode_index:
-            return set()
+            return
 
         ordered = [None] * len(self._decode_index)
         for handle, index in self._decode_index.items():
@@ -558,10 +546,7 @@ class Generator:
         self._decode_steps += 1
 
         handles = []
-        ran_handles = set()
         for index, (handle, sequence) in enumerate(ordered):
-            if sequence.num_sampled > 0:
-                ran_handles.add(handle)
             sequence.next_token = sampled[index : index + 1]
             sequence.num_sampled += 1
             handles.append(handle)
@@ -569,7 +554,6 @@ class Generator:
         self._pending = _Pending(
             handles=tuple(handles), tokens=sampled, logprobs=logprob_arrays
         )
-        return ran_handles
 
     def _collect_previous(
         self,
@@ -577,29 +561,34 @@ class Generator:
         *,
         cancelled: set[int],
         completed: set[int],
-        ran_handles: set[int],
     ) -> tuple[NewTokens, ...]:
         if previous is None:
             return ()
 
         mx.eval(previous.tokens, list(previous.logprobs.values()))
-        if self._decode_steps > 0 and self._decode_steps % _CLEAR_CACHE_INTERVAL == 0:
+        if self._decode_steps >= _CLEAR_CACHE_INTERVAL:
             mx.clear_cache()
+            self._decode_steps = 0
+
         token_ids = previous.tokens.tolist()
+        keep_history = self._prefix_cache is not None
 
         results = []
         for index, handle in enumerate(previous.handles):
-            token_id = token_ids[index]
-            if handle in ran_handles:
-                self._sequences[handle].generated.append(token_id)
             if handle in cancelled:
                 continue
 
-            logprobs = ()
-            if index in previous.logprobs:
-                token_lp, top_ids, top_lps = previous.logprobs[index]
+            token_id = token_ids[index]
+            done = handle in completed
+            # A completed sequence's last sample is never fed, so it isn't in the cache.
+            if keep_history and not done:
+                self._sequences[handle].generated.append(token_id)
+
+            token_logprobs = ()
+            if (entry := previous.logprobs.get(index)) is not None:
+                token_lp, top_ids, top_lps = entry
                 pairs = tuple(zip(top_ids.tolist(), top_lps.tolist(), strict=True))
-                logprobs = (
+                token_logprobs = (
                     sampling.TokenLogprob(
                         token=token_id, logprob=token_lp.item(), top=pairs
                     ),
@@ -608,8 +597,8 @@ class Generator:
                 NewTokens(
                     handle=handle,
                     tokens=(token_id,),
-                    logprobs=logprobs,
-                    done=handle in completed,
+                    logprobs=token_logprobs,
+                    done=done,
                 )
             )
         return tuple(results)

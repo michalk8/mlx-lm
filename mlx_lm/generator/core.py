@@ -14,24 +14,12 @@ from mlx_lm.cache import (
     PrefixCache,
     TokenStorageFactory,
 )
+from mlx_lm.generator import sampling
 
-__all__ = ["Generator", "NewTokens", "Step", "TokenLogprob"]
+__all__ = ["Generator", "NewTokens", "Step"]
 
 # Periodically release unused MLX allocator buffers during non-stop decode.
 _CLEAR_CACHE_INTERVAL = 512
-
-
-def _greedy(logprobs: mx.array) -> mx.array:
-    return mx.argmax(logprobs, axis=-1)
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class TokenLogprob:
-    """The log probability of a token, and the most likely tokens with theirs."""
-
-    token: int
-    logprob: float
-    top: tuple[tuple[int, float], ...]
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -40,7 +28,7 @@ class NewTokens:
 
     handle: int
     tokens: tuple[int, ...]
-    logprobs: tuple[TokenLogprob, ...] = ()
+    logprobs: tuple[sampling.TokenLogprob, ...] = ()
     # True once the sequence hit max_tokens and left the generator.
     done: bool = False
 
@@ -123,7 +111,7 @@ class Generator:
         handle: int,
         *,
         tokens: Sequence[int],
-        sampler: sample_utils.Sampler = _greedy,
+        sampler: sample_utils.Sampler = sampling.greedy,
         logits_processors: Sequence[sample_utils.LogitsProcessor] = (),
         logprobs: int | None = None,
         max_tokens: int | None = None,
@@ -506,13 +494,15 @@ class Generator:
 
         extra_joining = joining[reused:]
         if extra_joining:
-            # Order longest first so the decode cache adopts it or grows once.
+            # Order longest first so the decode cache grows at most once.
             ordered = sorted(
                 extra_joining,
                 key=lambda handle: self._sequences[handle].cache.lengths[0],
                 reverse=True,
             )
-            if not self._decode_index:
+            # Adopt a solo prefill cache directly; multi-joins start fresh so
+            # an expanded prefill ring doesn't inflate every joined row.
+            if not self._decode_index and len(ordered) == 1:
                 first = ordered.pop(0)
                 sequence = self._sequences[first]
                 self._decode_cache = sequence.cache
@@ -532,7 +522,7 @@ class Generator:
 
     def _prepare_for_decode(self, sequence: "_Sequence") -> None:
         if sequence.processors:
-            sequence.token_buffer = _TokenBuffer(sequence.tokens[:-1])
+            sequence.token_buffer = sampling.TokenBuffer(sequence.tokens[:-1])
         sequence.next_token = mx.array([sequence.tokens[-1]], dtype=mx.uint32)
 
     def _queue_decode(self) -> set[int]:
@@ -549,12 +539,19 @@ class Generator:
             inputs, cache=self._decode_cache.allocate_tokens(num_tokens=1)
         )[:, -1, :]
 
-        logits, contexts = _apply_processors(sequences, inputs[:, 0], logits)
+        logits, contexts = sampling.apply_processors(
+            inputs[:, 0],
+            logits,
+            processors=[seq.processors for seq in sequences],
+            buffers=[seq.token_buffer for seq in sequences],
+        )
         # Upcast before normalization to avoid bfloat16 logprob quantization.
         logits = logits.astype(mx.float32)
         logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-        sampled = _sample_batch(sequences, logprobs)
-        logprob_arrays = _select_logprobs(sequences, sampled, logprobs)
+        sampled = sampling.sample_batch([seq.sampler for seq in sequences], logprobs)
+        logprob_arrays = sampling.select_logprobs(
+            [seq.logprobs for seq in sequences], sampled, logprobs
+        )
 
         mx.async_eval(sampled, logprob_arrays, contexts, self._decode_cache.state)
         self._decode_steps += 1
@@ -602,7 +599,9 @@ class Generator:
                 token_lp, top_ids, top_lps = previous.logprobs[index]
                 pairs = tuple(zip(top_ids.tolist(), top_lps.tolist(), strict=True))
                 logprobs = (
-                    TokenLogprob(token=token_id, logprob=token_lp.item(), top=pairs),
+                    sampling.TokenLogprob(
+                        token=token_id, logprob=token_lp.item(), top=pairs
+                    ),
                 )
             results.append(
                 NewTokens(
@@ -631,7 +630,7 @@ class _Sequence:
     num_prefilled: int = 0
 
     generated: list[int] = dataclasses.field(default_factory=list)
-    token_buffer: "_TokenBuffer | None" = None
+    token_buffer: sampling.TokenBuffer | None = None
     next_token: mx.array | None = None
     num_sampled: int = 0
 
@@ -661,27 +660,6 @@ class _Pending:
     logprobs: dict[int, tuple[mx.array, mx.array, mx.array]]
 
 
-class _TokenBuffer:
-    """A growing 1D token buffer for logits processors."""
-
-    _CHUNK = 256
-
-    def __init__(self, tokens: Sequence[int]):
-        self._buffer = mx.array(tokens, dtype=mx.int32)
-        self._size = len(tokens)
-
-    def update_and_fetch(self, token: mx.array) -> mx.array:
-        start = self._size
-        end = start + len(token)
-        needed = ((end + self._CHUNK - 1) // self._CHUNK) * self._CHUNK
-        if needed > self._buffer.size:
-            zeros = mx.zeros(needed - self._buffer.size, dtype=mx.int32)
-            self._buffer = mx.concatenate([self._buffer, zeros])
-        self._buffer[start:end] = token
-        self._size = end
-        return self._buffer[:end]
-
-
 def _supports_batch(probe: ModelCache) -> bool:
     try:
         probe.allocate_sequences(num_sequences=2)
@@ -699,63 +677,3 @@ def _chunk_end(
 ) -> int:
     next_checkpoints = [pos for pos, _ in checkpoints if pos > start]
     return min(start + num_tokens, prompt_end, *next_checkpoints)
-
-
-def _apply_processors(
-    sequences: list[_Sequence], inputs: mx.array, logits: mx.array
-) -> tuple[mx.array, list[mx.array]]:
-    if not any(sequence.processors for sequence in sequences):
-        return logits, []
-
-    processed = []
-    contexts = []
-    for index, sequence in enumerate(sequences):
-        sequence_logits = logits[index : index + 1]
-        if sequence.processors:
-            context = sequence.token_buffer.update_and_fetch(inputs[index : index + 1])
-            contexts.append(context)
-            for processor in sequence.processors:
-                sequence_logits = processor(context, sequence_logits)
-        processed.append(sequence_logits)
-    return mx.concatenate(processed, axis=0), contexts
-
-
-def _sample_batch(sequences: list[_Sequence], logprobs: mx.array) -> mx.array:
-    samplers = [sequence.sampler for sequence in sequences]
-    if all(sampler is samplers[0] for sampler in samplers):
-        return samplers[0](logprobs)
-
-    # Group sequences sharing a sampler so each distinct sampler runs once.
-    groups = {}
-    for index, sampler in enumerate(samplers):
-        key = id(sampler)
-        if key not in groups:
-            groups[key] = (sampler, [])
-        groups[key][1].append(index)
-
-    results = [None] * len(sequences)
-    for sampler, indices in groups.values():
-        group_tokens = sampler(logprobs[mx.array(indices, dtype=mx.int32)])
-        for offset, index in enumerate(indices):
-            results[index] = group_tokens[offset : offset + 1]
-    return mx.concatenate(results, axis=0)
-
-
-def _select_logprobs(
-    sequences: list[_Sequence], sampled: mx.array, logprobs: mx.array
-) -> dict[int, tuple[mx.array, mx.array, mx.array]]:
-    selected = {}
-    for index, sequence in enumerate(sequences):
-        num_top = sequence.logprobs
-        if num_top is None:
-            continue
-        sequence_lp = logprobs[index]
-        token_lp = sequence_lp[sampled[index]]
-        if num_top > 0:
-            top = mx.argsort(-sequence_lp)[:num_top]
-            top_lp = sequence_lp[top]
-        else:
-            top = mx.zeros(0, dtype=mx.uint32)
-            top_lp = mx.zeros(0, dtype=sequence_lp.dtype)
-        selected[index] = (token_lp, top, top_lp)
-    return selected

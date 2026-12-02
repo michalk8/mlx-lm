@@ -8,8 +8,8 @@ import mlx.core as mx
 from mlx_lm import sample_utils
 from mlx_lm.cache import PrefixCache, make_token_storage
 from mlx_lm.generate import generate_step
+from mlx_lm.generator import Generator, TokenLogprob
 from mlx_lm.models import deepseek_v41, llama, qwen3_next
-from mlx_lm.server_v2.engine.generator import Generator, TokenLogprob
 
 
 def _tiny_llama() -> llama.Model:

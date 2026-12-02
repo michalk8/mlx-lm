@@ -17,11 +17,11 @@ from typing import assert_never, get_args
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm import sample_utils, tokenizer_utils
+from mlx_lm import generator, sample_utils, tokenizer_utils
 from mlx_lm.cache import PrefixCache
 from mlx_lm.generate import TextState, TextStateMachine
 from mlx_lm.server_v2 import settings
-from mlx_lm.server_v2.engine import distributed, errors, generator, protocol
+from mlx_lm.server_v2.engine import distributed, errors, protocol
 
 __all__ = ["Engine", "EngineStatus"]
 

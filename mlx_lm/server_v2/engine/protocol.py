@@ -7,8 +7,8 @@ import enum
 from typing import Self
 
 from mlx_lm.generate import TextState, TextStateMachine
+from mlx_lm.generator import TokenLogprob
 from mlx_lm.server_v2 import settings
-from mlx_lm.server_v2.engine.generator import TokenLogprob
 
 __all__ = [
     "CheckpointKind",

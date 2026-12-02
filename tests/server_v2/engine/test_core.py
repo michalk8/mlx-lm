@@ -114,7 +114,6 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(statuses, [status.NEW, status.OK, status.CLOSED])
         # The caller can keep the engine, so close frees its caches.
         self.assertIsNone(engine._worker._generator)
-        self.assertIsNone(engine._worker._cache_store)
         with self.assertRaises(errors.UnavailableError):
             self.submit(engine)
         engine.cancel(0)
@@ -377,7 +376,8 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         for trimmable, checkpoints, stored in cases:
             engine = await self.engine()
             engine._worker._generator._trimmable = trimmable
-            keep = engine._worker._cache_store.keep
+            prefix_cache = engine._worker._generator._prefix_cache
+            keep = prefix_cache.keep
             recorded = []
 
             def record_keep(tokens, *, cache, sequence, kind="assistant"):
@@ -385,7 +385,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
                     recorded.append((len(tokens), kind, cache.lengths[sequence]))
                 return keep(tokens, cache=cache, sequence=sequence, kind=kind)
 
-            engine._worker._cache_store.keep = record_keep
+            prefix_cache.keep = record_keep
             stream = self.submit(engine, checkpoints=checkpoints, max_tokens=1)
             await self.collect(stream)
             self.assertEqual([(n, kind) for n, kind, _ in recorded], list(stored))

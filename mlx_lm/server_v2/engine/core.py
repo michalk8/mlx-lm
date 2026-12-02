@@ -5,6 +5,7 @@ import collections
 import contextlib
 import dataclasses
 import enum
+import functools
 import itertools
 import logging
 import time
@@ -16,7 +17,7 @@ from typing import assert_never, get_args
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm import tokenizer_utils
+from mlx_lm import sample_utils, tokenizer_utils
 from mlx_lm.cache import PrefixCache
 from mlx_lm.generate import TextState, TextStateMachine
 from mlx_lm.server_v2 import settings
@@ -442,22 +443,20 @@ class _Worker:
 
         # Every live request from its submit to its end, by handle.
         self._generations: dict[int, _Generation] = {}
-
         self._generator: generator.Generator | None = None
-        self._cache_store: PrefixCache | None = None
 
         # The events of this step; the step returns them.
         self._events: _StepEvents = []
 
     def warm_up(self) -> int:
-        """Warm up the model, and make the generator and the prefix cache.
+        """Warm up the model, and make the generator and its prefix cache.
 
         Return the vocabulary size.
         """
         distributed.sync_seed(self._group)
         vocab_size = _probe_model(self._model)
 
-        self._cache_store = PrefixCache(
+        prefix_cache = PrefixCache(
             max_sequences=self._config.prompt_cache_size,
             max_bytes=self._config.prompt_cache_bytes,
             group=self._group,
@@ -465,9 +464,8 @@ class _Worker:
         self._generator = generator.Generator(
             self._model,
             decode_concurrency=self._config.decode_concurrency,
-            prefix_cache=self._cache_store,
+            prefix_cache=prefix_cache,
             prefill_step_size=self._config.prefill_step_size,
-            xtc_special_tokens=self._xtc_special_tokens,
         )
         return vocab_size
 
@@ -489,11 +487,6 @@ class _Worker:
             mx.synchronize()
             mx.clear_cache()
 
-    @property
-    def _is_idle(self) -> bool:
-        """Whether there is no live request or pending token."""
-        return not self._generations and len(self._generator) == 0
-
     def shut_down(self, status: EngineStatus) -> _StepEvents:
         """End the requests that are left, and free the memory; return the events."""
         for command in self._take_queued_commands():
@@ -505,11 +498,16 @@ class _Worker:
             self._finish(generation, event=failure, remove_from_generator=False)
 
         # The caller can keep the engine after close.
-        self._free_generator_and_cache()
+        self._free_generator()
         return self._take_events()
 
-    def _free_generator_and_cache(self) -> None:
-        """Close and free the generator and the prefix cache."""
+    @property
+    def _is_idle(self) -> bool:
+        """Whether there is no live request or pending token."""
+        return not self._generations and len(self._generator) == 0
+
+    def _free_generator(self) -> None:
+        """Close and free the generator and its caches."""
         if self._generator is not None:
             try:
                 self._generator.close()
@@ -517,7 +515,6 @@ class _Worker:
                 _logger.exception("Closing the generator failed.")
 
         self._generator = None
-        self._cache_store = None
         mx.clear_cache()
 
     def _process_commands(self) -> bool:
@@ -550,13 +547,20 @@ class _Worker:
     def _submit(self, submission: _Submit) -> None:
         """Make the generation of a new request, track it, and queue it."""
         generation = self._new_generation(submission)
+        params = submission.request.params
+        sampler, processors = _sampler_and_processors(
+            params, xtc_special_tokens=self._xtc_special_tokens
+        )
         checkpoints = _checkpoints_to_store(
             submission.request, trimmable=self._generator.is_trimmable
         )
         self._generator.add(
             submission.handle,
             tokens=submission.request.tokens,
-            params=submission.request.params,
+            sampler=sampler,
+            logits_processors=processors,
+            logprobs=params.logprobs,
+            max_tokens=submission.max_tokens,
             checkpoints=checkpoints,
         )
         self._generations[submission.handle] = generation
@@ -587,7 +591,7 @@ class _Worker:
         event = protocol.FinishedEvent(
             reason=protocol.FinishReason.CANCELLED, usage=generation.usage
         )
-        self._finish(generation, event=event, keep_cache=True)
+        self._finish(generation, event=event)
 
     def _step(self) -> None:
         """Run one generator step and read the new tokens."""
@@ -596,12 +600,21 @@ class _Worker:
         for handle, num_cached in step.cached.items():
             self._generations[handle].num_cached = num_cached
 
+        remove_keep = []
+        remove_drop = []
         for item in step.new_tokens:
             generation = self._generations[item.handle]
             for index, token in enumerate(item.tokens):
                 logprobs = (item.logprobs[index],) if item.logprobs else ()
-                if not self._read_token(generation, token, logprobs=logprobs):
+                keep = self._read_token(generation, token, logprobs=logprobs)
+                if keep is not None:
+                    (remove_keep if keep else remove_drop).append(item.handle)
                     break
+
+        if remove_keep:
+            self._generator.remove(remove_keep)
+        if remove_drop:
+            self._generator.remove(remove_drop, keep=False)
 
     def _read_token(
         self,
@@ -609,15 +622,18 @@ class _Worker:
         token: int,
         *,
         logprobs: tuple[protocol.TokenLogprob, ...],
-    ) -> bool:
-        """Send the text of a new token; return True if the request stays live."""
+    ) -> bool | None:
+        """Send the text of a new token. Return None if live, else whether to keep
+        the cache."""
         try:
             delta, reason = generation.read_token(token)
         except Exception as e:
             _logger.exception("Request %d failed.", generation.handle)
             # The traceback frames hold the arrays of the failed step.
             self._finish(
-                generation, event=_failure(e.with_traceback(None)), keep_cache=False
+                generation,
+                event=_failure(e.with_traceback(None)),
+                remove_from_generator=False,
             )
             return False
 
@@ -630,9 +646,23 @@ class _Worker:
                 usage=generation.usage,
                 stop_string=generation.stop_string,
             )
-            self._finish(generation, event=event, keep_cache=True)
-            return False
-        return True
+            self._finish(generation, event=event, remove_from_generator=False)
+            return True
+        return None
+
+    def _finish(
+        self,
+        generation: _Generation,
+        *,
+        event: protocol.FinishedEvent | protocol.FailedEvent,
+        remove_from_generator: bool = True,
+    ) -> None:
+        """End a request where it is, and send its last event."""
+        if remove_from_generator and self._generator is not None:
+            self._generator.remove([generation.handle])
+
+        del self._generations[generation.handle]
+        self._add_event(generation, event)
 
     def _add_event(self, generation: _Generation, event: protocol.Event) -> None:
         """Keep an event for the end of the step; only rank 0 sends events."""
@@ -643,21 +673,6 @@ class _Worker:
         """Take the events of this step."""
         events, self._events = self._events, []
         return events
-
-    def _finish(
-        self,
-        generation: _Generation,
-        *,
-        event: protocol.FinishedEvent | protocol.FailedEvent,
-        remove_from_generator: bool = True,
-        keep_cache: bool = True,
-    ) -> None:
-        """End a request where it is, and send its last event."""
-        if remove_from_generator and self._generator is not None:
-            self._generator.remove([generation.handle], keep=keep_cache)
-
-        del self._generations[generation.handle]
-        self._add_event(generation, event)
 
 
 def _check_request(request: protocol.Request, *, vocab_size: int) -> None:
@@ -760,6 +775,53 @@ def _checkpoints_to_store(
     ):
         checkpoints.append((prompt_end, user))
     return tuple(checkpoints)
+
+
+def _sampler_and_processors(
+    params: settings.GenerationParams, *, xtc_special_tokens: tuple[int, ...]
+) -> tuple[sample_utils.Sampler, list[sample_utils.LogitsProcessor]]:
+    """Build the cached sampler and per-request logits processors."""
+    sampler = _cached_sampler(
+        temperature=params.temperature,
+        top_p=params.top_p,
+        min_p=params.min_p,
+        top_k=params.top_k,
+        xtc_probability=params.xtc_probability,
+        xtc_threshold=params.xtc_threshold,
+        xtc_special_tokens=xtc_special_tokens,
+    )
+    processors = sample_utils.make_logits_processors(
+        logit_bias=params.logit_bias,
+        repetition_penalty=params.repetition_penalty,
+        repetition_context_size=params.repetition_context_size,
+        presence_penalty=params.presence_penalty,
+        presence_context_size=params.presence_context_size,
+        frequency_penalty=params.frequency_penalty,
+        frequency_context_size=params.frequency_context_size,
+    )
+    return sampler, processors
+
+
+@functools.lru_cache(maxsize=256)
+def _cached_sampler(
+    *,
+    temperature: float,
+    top_p: float,
+    min_p: float,
+    top_k: int,
+    xtc_probability: float,
+    xtc_threshold: float,
+    xtc_special_tokens: tuple[int, ...],
+) -> sample_utils.Sampler:
+    return sample_utils.make_sampler(
+        temperature,
+        top_p=top_p,
+        min_p=min_p,
+        top_k=top_k,
+        xtc_probability=xtc_probability,
+        xtc_threshold=xtc_threshold,
+        xtc_special_tokens=list(xtc_special_tokens),
+    )
 
 
 def _failure(error: Exception) -> protocol.FailedEvent:

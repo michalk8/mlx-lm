@@ -2,7 +2,6 @@
 
 import collections
 import dataclasses
-import functools
 from collections.abc import Mapping, Sequence
 
 import mlx.core as mx
@@ -15,10 +14,24 @@ from mlx_lm.cache import (
     PrefixCache,
     TokenStorageFactory,
 )
-from mlx_lm.server_v2 import settings
-from mlx_lm.server_v2.engine import protocol
 
-__all__ = ["Generator", "NewTokens", "Step"]
+__all__ = ["Generator", "NewTokens", "Step", "TokenLogprob"]
+
+# Periodically release unused MLX allocator buffers during non-stop decode.
+_CLEAR_CACHE_INTERVAL = 512
+
+
+def _greedy(logprobs: mx.array) -> mx.array:
+    return mx.argmax(logprobs, axis=-1)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class TokenLogprob:
+    """The log probability of a token, and the most likely tokens with theirs."""
+
+    token: int
+    logprob: float
+    top: tuple[tuple[int, float], ...]
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -27,7 +40,9 @@ class NewTokens:
 
     handle: int
     tokens: tuple[int, ...]
-    logprobs: tuple[protocol.TokenLogprob, ...] = ()
+    logprobs: tuple[TokenLogprob, ...] = ()
+    # True once the sequence hit max_tokens and left the generator.
+    done: bool = False
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -41,9 +56,9 @@ class Step:
 class Generator:
     """Schedules, prefills, and decodes sequences of one model by handle.
 
-    A sequence stays live from ``add`` until ``remove``. The decode runs one
-    step ahead of the returned tokens so the next forward overlaps with reading
-    the previous step's tokens.
+    A sequence stays live from ``add`` until ``max_tokens`` or ``remove``. The
+    decode runs one step ahead of the returned tokens so the next forward
+    overlaps with reading the previous step's tokens.
     """
 
     def __init__(
@@ -53,9 +68,8 @@ class Generator:
         decode_concurrency: int = 32,
         token_storage: TokenStorageFactory = DenseTokenStorage,
         prefix_cache: PrefixCache | None = None,
-        keep_kind: str = "assistant",
+        keep_kind: str | None = None,
         prefill_step_size: int = 2048,
-        xtc_special_tokens: Sequence[int] = (),
     ):
         if decode_concurrency < 1:
             raise ValueError(
@@ -65,18 +79,20 @@ class Generator:
             raise ValueError(
                 f"prefill_step_size must be at least 1, not {prefill_step_size}."
             )
-        if prefix_cache is not None and keep_kind not in prefix_cache.kinds:
-            raise ValueError(
-                f"The prefix cache must accept {keep_kind!r}, not only "
-                f"{prefix_cache.kinds}."
-            )
+        if prefix_cache is not None:
+            if keep_kind is None:
+                keep_kind = prefix_cache.kinds[0]
+            elif keep_kind not in prefix_cache.kinds:
+                raise ValueError(
+                    f"The prefix cache must accept {keep_kind!r}, not only "
+                    f"{prefix_cache.kinds}."
+                )
 
         self._model = model
         self._token_storage = token_storage
         self._prefix_cache = prefix_cache
         self._keep_kind = keep_kind
         self._prefill_step_size = prefill_step_size
-        self._xtc_special_tokens = tuple(xtc_special_tokens)
 
         probe = model.create_cache(token_storage=token_storage)
         self._trimmable = (
@@ -89,6 +105,7 @@ class Generator:
         self._stream = mx.default_stream(mx.default_device())
         self._old_wired_limit = utils.maybe_set_recommended_wired_limit()
         self._closed = False
+        self._error: str | None = None
 
         self._sequences: dict[int, _Sequence] = {}
         self._waiting: collections.deque[int] = collections.deque()
@@ -99,19 +116,28 @@ class Generator:
         self._freed: list[_FreedSequence] = []
         self._pending: _Pending | None = None
         self._cancelled: set[int] = set()
+        self._decode_steps = 0
 
     def add(
         self,
         handle: int,
         *,
         tokens: Sequence[int],
-        params: settings.GenerationParams = settings.GenerationParams(),
+        sampler: sample_utils.Sampler = _greedy,
+        logits_processors: Sequence[sample_utils.LogitsProcessor] = (),
+        logprobs: int | None = None,
+        max_tokens: int | None = None,
         checkpoints: Sequence[tuple[int, str]] = (),
     ) -> None:
-        """Queue ``handle`` to prefill ``tokens`` and decode until ``remove``."""
+        """Queue ``handle`` to prefill ``tokens`` and decode until ``max_tokens``
+        or ``remove``."""
         self._check_open()
         if handle in self._sequences:
             raise ValueError(f"Handle {handle} is already live.")
+        if max_tokens is not None and max_tokens < 1:
+            raise ValueError(f"max_tokens must be at least 1, not {max_tokens}.")
+        if logprobs is not None and logprobs < 0:
+            raise ValueError(f"logprobs must be non-negative, not {logprobs}.")
 
         prompt = tuple(tokens)
         if not prompt:
@@ -119,7 +145,12 @@ class Generator:
 
         validated = self._validate_checkpoints(checkpoints, len(prompt))
         self._sequences[handle] = _Sequence(
-            tokens=prompt, params=params, checkpoints=validated
+            tokens=prompt,
+            sampler=sampler,
+            processors=tuple(logits_processors),
+            logprobs=logprobs,
+            max_tokens=max_tokens,
+            checkpoints=validated,
         )
         self._waiting.append(handle)
 
@@ -129,39 +160,20 @@ class Generator:
         return what the previous step sampled. After a failed forward the
         generator is unusable."""
         self._check_open()
-        previous, cancelled = self._pending, self._cancelled
-        self._pending = None
-        self._cancelled = set()
+        try:
+            return self._step()
+        except BaseException as exc:
+            # Store only the message so traceback frames don't pin GPU arrays.
+            self._error = f"{type(exc).__name__}: {exc}"
+            raise
 
-        freed_indices = self._keep_freed()
-        # If no decoding sequences remain, empty the decode cache in O(1) now so
-        # full prefix hits below can restore straight into it.
-        if freed_indices and not self._decode_index:
-            self._decode_cache.free_sequences(freed_indices)
-            freed_indices = []
-
-        cached, joining = self._run_prefill(has_freed=bool(freed_indices))
-        self._update_decode_cache(freed_indices, joining)
-
-        ran_handles = self._queue_decode()
-        new_tokens = self._collect_previous(
-            previous, cancelled=cancelled, ran_handles=ran_handles
-        )
-        return Step(cached=cached, new_tokens=new_tokens)
-
-    def remove(self, handles: Sequence[int], *, keep: bool) -> None:
-        """End live sequences; with ``keep``, store what their caches hold in
-        the prefix cache."""
+    def remove(self, handles: Sequence[int], *, keep: bool = True) -> None:
+        """End live sequences; ignore already-ended handles. With ``keep``,
+        store what their caches hold in the prefix cache."""
         self._check_open()
-        targets = tuple(handles)
-        if len(set(targets)) != len(targets):
-            raise ValueError(f"Duplicate handles in remove: {targets}.")
-        for handle in targets:
-            if handle not in self._sequences:
-                raise ValueError(f"Unknown or ended handle {handle}.")
-
-        for handle in targets:
-            self._remove_one(handle, keep=keep)
+        for handle in dict.fromkeys(handles):
+            if handle in self._sequences:
+                self._remove_one(handle, keep=keep)
 
         # Free memory and keep in prefix cache right away if nothing is decoding.
         if not self._decode_index:
@@ -229,6 +241,8 @@ class Generator:
     def _check_open(self) -> None:
         if self._closed:
             raise ValueError("The generator is closed.")
+        if self._error is not None:
+            raise RuntimeError(f"The generator failed: {self._error}")
 
     def _validate_checkpoints(
         self, checkpoints: Sequence[tuple[int, str]], prompt_length: int
@@ -252,6 +266,50 @@ class Generator:
             validated.append((position, str(kind)))
             previous = position
         return tuple(validated)
+
+    def _step(self) -> Step:
+        previous, cancelled = self._pending, self._cancelled
+        self._pending = None
+        self._cancelled = set()
+
+        completed = self._retire_completed()
+        freed_indices = self._keep_freed()
+        # If no decoding sequences remain, empty the decode cache in O(1) now so
+        # full prefix hits below can restore straight into it.
+        if freed_indices and not self._decode_index:
+            self._decode_cache.free_sequences(freed_indices)
+            freed_indices = []
+
+        cached, joining = self._run_prefill(has_freed=bool(freed_indices))
+        self._update_decode_cache(freed_indices, joining)
+
+        ran_handles = self._queue_decode()
+        new_tokens = self._collect_previous(
+            previous,
+            cancelled=cancelled,
+            completed=completed,
+            ran_handles=ran_handles,
+        )
+        return Step(cached=cached, new_tokens=new_tokens)
+
+    def _retire_completed(self) -> set[int]:
+        """Move decoding sequences that reached max_tokens into the freed list."""
+        completed = set()
+        for handle in list(self._decode_index):
+            sequence = self._sequences[handle]
+            if (
+                sequence.max_tokens is not None
+                and sequence.num_sampled >= sequence.max_tokens
+            ):
+                index = self._decode_index.pop(handle)
+                self._sequences.pop(handle)
+                self._freed.append(
+                    _FreedSequence(
+                        index=index, tokens=sequence.cached_tokens, keep=True
+                    )
+                )
+                completed.add(handle)
+        return completed
 
     def _remove_one(self, handle: int, *, keep: bool) -> None:
         sequence = self._sequences.pop(handle)
@@ -448,29 +506,32 @@ class Generator:
 
         extra_joining = joining[reused:]
         if extra_joining:
-            decode_cache = self._ensure_decode_cache()
-            targets = decode_cache.allocate_sequences(num_sequences=len(extra_joining))
-            # Copy the longest sequence first so the decode cache grows at most once.
-            pairs = sorted(
-                zip(targets, extra_joining, strict=True),
-                key=lambda item: self._sequences[item[1]].cache.lengths[0],
+            # Order longest first so the decode cache adopts it or grows once.
+            ordered = sorted(
+                extra_joining,
+                key=lambda handle: self._sequences[handle].cache.lengths[0],
                 reverse=True,
             )
-            for index, handle in pairs:
-                sequence = self._sequences[handle]
-                decode_cache.replace_sequences(
-                    (index,), source=sequence.cache, sequences=(0,)
-                )
+            if not self._decode_index:
+                first = ordered.pop(0)
+                sequence = self._sequences[first]
+                self._decode_cache = sequence.cache
                 sequence.cache = None
-                self._decode_index[handle] = index
+                self._decode_index[first] = 0
+
+            if ordered:
+                decode_cache = self._ensure_decode_cache()
+                targets = decode_cache.allocate_sequences(num_sequences=len(ordered))
+                for index, handle in zip(targets, ordered, strict=True):
+                    sequence = self._sequences[handle]
+                    decode_cache.replace_sequences(
+                        (index,), source=sequence.cache, sequences=(0,)
+                    )
+                    sequence.cache = None
+                    self._decode_index[handle] = index
 
     def _prepare_for_decode(self, sequence: "_Sequence") -> None:
-        sampler, processors = _sampler_and_processors(
-            sequence.params, xtc_special_tokens=self._xtc_special_tokens
-        )
-        sequence.sampler = sampler
-        sequence.processors = processors
-        if processors:
+        if sequence.processors:
             sequence.token_buffer = _TokenBuffer(sequence.tokens[:-1])
         sequence.next_token = mx.array([sequence.tokens[-1]], dtype=mx.uint32)
 
@@ -489,11 +550,14 @@ class Generator:
         )[:, -1, :]
 
         logits, contexts = _apply_processors(sequences, inputs[:, 0], logits)
+        # Upcast before normalization to avoid bfloat16 logprob quantization.
+        logits = logits.astype(mx.float32)
         logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
         sampled = _sample_batch(sequences, logprobs)
         logprob_arrays = _select_logprobs(sequences, sampled, logprobs)
 
         mx.async_eval(sampled, logprob_arrays, contexts, self._decode_cache.state)
+        self._decode_steps += 1
 
         handles = []
         ran_handles = set()
@@ -514,12 +578,15 @@ class Generator:
         previous: "_Pending | None",
         *,
         cancelled: set[int],
+        completed: set[int],
         ran_handles: set[int],
     ) -> tuple[NewTokens, ...]:
         if previous is None:
             return ()
 
         mx.eval(previous.tokens, list(previous.logprobs.values()))
+        if self._decode_steps > 0 and self._decode_steps % _CLEAR_CACHE_INTERVAL == 0:
+            mx.clear_cache()
         token_ids = previous.tokens.tolist()
 
         results = []
@@ -535,12 +602,15 @@ class Generator:
                 token_lp, top_ids, top_lps = previous.logprobs[index]
                 pairs = tuple(zip(top_ids.tolist(), top_lps.tolist(), strict=True))
                 logprobs = (
-                    protocol.TokenLogprob(
-                        token=token_id, logprob=token_lp.item(), top=pairs
-                    ),
+                    TokenLogprob(token=token_id, logprob=token_lp.item(), top=pairs),
                 )
             results.append(
-                NewTokens(handle=handle, tokens=(token_id,), logprobs=logprobs)
+                NewTokens(
+                    handle=handle,
+                    tokens=(token_id,),
+                    logprobs=logprobs,
+                    done=handle in completed,
+                )
             )
         return tuple(results)
 
@@ -550,7 +620,10 @@ class _Sequence:
     """State of one live sequence."""
 
     tokens: tuple[int, ...]
-    params: settings.GenerationParams
+    sampler: sample_utils.Sampler
+    processors: tuple[sample_utils.LogitsProcessor, ...]
+    logprobs: int | None
+    max_tokens: int | None
     checkpoints: tuple[tuple[int, str], ...]
 
     cache: ModelCache | None = None
@@ -558,10 +631,6 @@ class _Sequence:
     num_prefilled: int = 0
 
     generated: list[int] = dataclasses.field(default_factory=list)
-    sampler: sample_utils.Sampler | None = None
-    processors: list[sample_utils.LogitsProcessor] = dataclasses.field(
-        default_factory=list
-    )
     token_buffer: "_TokenBuffer | None" = None
     next_token: mx.array | None = None
     num_sampled: int = 0
@@ -677,7 +746,7 @@ def _select_logprobs(
 ) -> dict[int, tuple[mx.array, mx.array, mx.array]]:
     selected = {}
     for index, sequence in enumerate(sequences):
-        num_top = sequence.params.logprobs
+        num_top = sequence.logprobs
         if num_top is None:
             continue
         sequence_lp = logprobs[index]
@@ -690,49 +759,3 @@ def _select_logprobs(
             top_lp = mx.zeros(0, dtype=sequence_lp.dtype)
         selected[index] = (token_lp, top, top_lp)
     return selected
-
-
-def _sampler_and_processors(
-    params: settings.GenerationParams, *, xtc_special_tokens: tuple[int, ...]
-) -> tuple[sample_utils.Sampler, list[sample_utils.LogitsProcessor]]:
-    sampler = _cached_sampler(
-        temperature=params.temperature,
-        top_p=params.top_p,
-        min_p=params.min_p,
-        top_k=params.top_k,
-        xtc_probability=params.xtc_probability,
-        xtc_threshold=params.xtc_threshold,
-        xtc_special_tokens=xtc_special_tokens,
-    )
-    processors = sample_utils.make_logits_processors(
-        logit_bias=params.logit_bias,
-        repetition_penalty=params.repetition_penalty,
-        repetition_context_size=params.repetition_context_size,
-        presence_penalty=params.presence_penalty,
-        presence_context_size=params.presence_context_size,
-        frequency_penalty=params.frequency_penalty,
-        frequency_context_size=params.frequency_context_size,
-    )
-    return sampler, processors
-
-
-@functools.lru_cache(maxsize=256)
-def _cached_sampler(
-    *,
-    temperature: float,
-    top_p: float,
-    min_p: float,
-    top_k: int,
-    xtc_probability: float,
-    xtc_threshold: float,
-    xtc_special_tokens: tuple[int, ...],
-) -> sample_utils.Sampler:
-    return sample_utils.make_sampler(
-        temperature,
-        top_p=top_p,
-        min_p=min_p,
-        top_k=top_k,
-        xtc_probability=xtc_probability,
-        xtc_threshold=xtc_threshold,
-        xtc_special_tokens=list(xtc_special_tokens),
-    )

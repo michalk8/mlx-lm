@@ -5,12 +5,11 @@ from unittest import mock
 
 import mlx.core as mx
 
+from mlx_lm import sample_utils
 from mlx_lm.cache import PrefixCache, make_token_storage
 from mlx_lm.generate import generate_step
 from mlx_lm.models import deepseek_v41, llama, qwen3_next
-from mlx_lm.server_v2 import settings
-from mlx_lm.server_v2.engine import protocol
-from mlx_lm.server_v2.engine.generator import Generator
+from mlx_lm.server_v2.engine.generator import Generator, TokenLogprob
 
 
 def _tiny_llama() -> llama.Model:
@@ -96,7 +95,7 @@ def _reference_tokens(
 def _run_until(
     generator: Generator, limits: dict[int, int], *, keep: bool = True
 ) -> tuple[
-    dict[int, list[tuple[int, tuple[protocol.TokenLogprob, ...]]]],
+    dict[int, list[tuple[int, tuple[TokenLogprob, ...]]]],
     dict[int, int],
 ]:
     outputs = {handle: [] for handle in limits}
@@ -107,7 +106,7 @@ def _run_until(
         done = []
         for item in step.new_tokens:
             outputs[item.handle].append((item.tokens[0], item.logprobs))
-            if len(outputs[item.handle]) >= limits[item.handle]:
+            if len(outputs[item.handle]) >= limits[item.handle] and not item.done:
                 done.append(item.handle)
         if done:
             generator.remove(done, keep=keep)
@@ -156,8 +155,12 @@ class TestGenerator(unittest.TestCase):
                     with self.subTest(
                         model=name, prompt_len=len(prompt), max_tokens=max_tokens
                     ):
-                        params = settings.GenerationParams(logprobs=top_lp)
-                        generator.add(handle, tokens=prompt, params=params)
+                        generator.add(
+                            handle,
+                            tokens=prompt,
+                            logprobs=top_lp,
+                            max_tokens=max_tokens,
+                        )
                         outputs, _ = _run_until(generator, {handle: max_tokens})
                         got = outputs[handle]
 
@@ -256,24 +259,84 @@ class TestGenerator(unittest.TestCase):
             self.assertEqual(generator.nbytes, 0)
             self.assertEqual(generator.step().new_tokens, ())
 
+    def test_max_tokens_stops_without_extra_decode(self) -> None:
+        store = PrefixCache()
+        prompt = [1, 2, 3, 4, 5]
+        calls = 0
+        orig_call = llama.Model.__call__
+
+        def counting_call(model, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return orig_call(model, *args, **kwargs)
+
+        with (
+            mock.patch.object(llama.Model, "__call__", counting_call),
+            Generator(self.llama, prefix_cache=store) as generator,
+        ):
+            generator.add(1, tokens=prompt, max_tokens=1)
+            step1 = generator.step()
+            self.assertEqual(step1.new_tokens, ())
+            self.assertEqual(calls, 2)  # 1 prefill + 1 decode
+
+            step2 = generator.step()
+            self.assertEqual(len(step2.new_tokens), 1)
+            self.assertTrue(step2.new_tokens[0].done)
+            self.assertEqual(calls, 2)  # no wasted second decode
+            self.assertEqual(len(generator), 0)
+            self.assertEqual(generator.nbytes, 0)
+            self.assertEqual(len(store), 1)
+
+    def test_checkpoints_stored_literally(self) -> None:
+        prompt = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        store = PrefixCache(eviction_order=("low", "mid", "high"))
+        with Generator(self.llama, prefix_cache=store) as generator:
+            generator.add(
+                1,
+                tokens=prompt,
+                max_tokens=1,
+                checkpoints=[(4, "high"), (7, "mid")],
+            )
+            _run_until(generator, {1: 1})
+        self.assertEqual(len(store), 3)  # high(4) + mid(7) + low(10)
+
     def test_logits_processors_and_mixed_samplers(self) -> None:
         prompt = [1, 2, 3, 4, 5]
+
+        def force_sequence(tokens: mx.array, logits: mx.array) -> mx.array:
+            target = 17 if len(tokens) == len(prompt) else 23
+            mask = mx.full(logits.shape, -1e9, dtype=logits.dtype)
+            mask[:, target] = 0.0
+            return logits + mask
+
         with Generator(self.llama) as generator:
             generator.add(
                 1,
                 tokens=prompt,
-                params=settings.GenerationParams(logit_bias={42: 100.0}),
+                logits_processors=sample_utils.make_logits_processors(
+                    logit_bias={42: 100.0}
+                ),
+                max_tokens=2,
             )
             generator.add(
                 2,
                 tokens=prompt,
-                params=settings.GenerationParams(
-                    repetition_penalty=1.5, temperature=0.8
+                sampler=sample_utils.make_sampler(temp=0.8),
+                logits_processors=sample_utils.make_logits_processors(
+                    repetition_penalty=1.5
                 ),
+                max_tokens=2,
             )
-            outputs, _ = _run_until(generator, {1: 2, 2: 2})
+            generator.add(
+                3,
+                tokens=prompt,
+                max_tokens=2,
+                logits_processors=[force_sequence],
+            )
+            outputs, _ = _run_until(generator, {1: 2, 2: 2, 3: 2})
             self.assertEqual([t for t, _ in outputs[1]], [42, 42])
             self.assertEqual(len(outputs[2]), 2)
+            self.assertEqual([t for t, _ in outputs[3]], [17, 23])
 
     def test_single_sequence_model_queues_and_reuses_sequence(self) -> None:
         # DeepSeek-V4.1 holds one sequence: decode_concurrency clamps to 1.
@@ -284,6 +347,37 @@ class TestGenerator(unittest.TestCase):
             self.assertEqual(len(outputs[1]), 2)
             self.assertEqual(len(outputs[2]), 2)
 
+    def test_idle_prefill_adopts_cache_without_copy(self) -> None:
+        from mlx_lm.cache import ModelCache
+
+        prompt = [1, 2, 3, 4, 5, 6]
+        with (
+            mock.patch.object(
+                ModelCache,
+                "replace_sequences",
+                autospec=True,
+                wraps=ModelCache.replace_sequences,
+            ) as replace,
+            Generator(self.llama) as generator,
+        ):
+            generator.add(1, tokens=prompt, max_tokens=2)
+            outputs, _ = _run_until(generator, {1: 2})
+            self.assertEqual(len(outputs[1]), 2)
+            self.assertEqual(replace.call_count, 0)
+
+    def test_failed_step_poisons_generator(self) -> None:
+        with Generator(self.llama) as generator:
+            generator.add(1, tokens=[1, 2, 3], max_tokens=2)
+            with mock.patch.object(
+                llama.Model, "__call__", side_effect=RuntimeError("boom")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    generator.step()
+            with self.assertRaisesRegex(RuntimeError, "RuntimeError: boom"):
+                generator.step()
+            with self.assertRaisesRegex(RuntimeError, "RuntimeError: boom"):
+                generator.add(2, tokens=[1, 2])
+
     def test_validation_and_close(self) -> None:
         with self.assertRaises(ValueError):
             Generator(self.llama, decode_concurrency=0)
@@ -291,7 +385,9 @@ class TestGenerator(unittest.TestCase):
             Generator(self.llama, prefill_step_size=0)
         with self.assertRaises(ValueError):
             Generator(
-                self.llama, prefix_cache=PrefixCache(eviction_order=("user", "system"))
+                self.llama,
+                prefix_cache=PrefixCache(eviction_order=("user", "system")),
+                keep_kind="assistant",
             )
 
         with (
@@ -303,6 +399,10 @@ class TestGenerator(unittest.TestCase):
             generator = Generator(self.llama, prefix_cache=PrefixCache())
             with self.assertRaises(ValueError):
                 generator.add(0, tokens=())
+            with self.assertRaises(ValueError):
+                generator.add(0, tokens=[1, 2], max_tokens=0)
+            with self.assertRaises(ValueError):
+                generator.add(0, tokens=[1, 2], logprobs=-1)
             for checkpoints in (
                 [(0, "system")],
                 [(4, "system")],
@@ -318,8 +418,10 @@ class TestGenerator(unittest.TestCase):
             generator.add(0, tokens=[1, 2, 3, 4])
             with self.assertRaises(ValueError):
                 generator.add(0, tokens=[1, 2, 3, 4])
-            with self.assertRaises(ValueError):
-                generator.remove([999], keep=False)
+            # remove is idempotent on unknown or already-ended handles.
+            generator.remove([999])
+            generator.remove([0, 0], keep=False)
+            generator.remove([0], keep=False)
 
             generator.close()
             generator.close()  # idempotent

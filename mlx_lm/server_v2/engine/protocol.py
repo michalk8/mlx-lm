@@ -8,6 +8,7 @@ from typing import Self
 
 from mlx_lm.generate import TextState, TextStateMachine
 from mlx_lm.server_v2 import settings
+from mlx_lm.server_v2.engine.generator import TokenLogprob
 
 __all__ = [
     "CheckpointKind",
@@ -64,15 +65,6 @@ class Usage:
     prompt_tokens: int
     cached_tokens: int
     completion_tokens: int
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class TokenLogprob:
-    """The log probability of a token, and the most likely tokens with theirs."""
-
-    token: int
-    logprob: float
-    top: tuple[tuple[int, float], ...]
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)

@@ -12,7 +12,7 @@ import mlx.core as mx
 from mlx_lm import utils
 from mlx_lm.generate import TextStateMachine
 from mlx_lm.server_v2 import settings
-from mlx_lm.server_v2.engine import core, errors, generations, protocol
+from mlx_lm.server_v2.engine import core, errors, protocol
 from tests.server_v2 import helpers
 
 Delta = TextStateMachine.Delta
@@ -113,7 +113,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         status = core.EngineStatus
         self.assertEqual(statuses, [status.NEW, status.OK, status.CLOSED])
         # The caller can keep the engine, so close frees its caches.
-        self.assertIsNone(engine._worker._decoding)
+        self.assertIsNone(engine._worker._generator)
         self.assertIsNone(engine._worker._cache_store)
         with self.assertRaises(errors.UnavailableError):
             self.submit(engine)
@@ -280,7 +280,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         first = self.submit(engine, max_tokens=1000)
         second = self.submit(engine, max_tokens=1)
         await anext(first)
-        self.assertEqual(len(engine._worker._waiting), 1)
+        self.assertEqual(engine._worker._generator.num_waiting, 1)
         await second.aclose()
 
     async def test_sampling_params_reach_the_sampler(self):
@@ -329,31 +329,39 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancel_during_prefill(self):
         engine = await self.engine(prefill_step_size=2)
-        prefill_chunk = engine._worker._prefill_chunk
+        prefill_sequence = engine._worker._generator._prefill_sequence
 
-        def cancel_then_prefill(generation, num_tokens):
+        def cancel_then_prefill(sequence, budget):
             # On the worker thread: add the command, as the loop would.
+            (generation,) = engine._worker._generations.values()
             command = core._Cancel(generation.handle)
             engine._commands.append(command)
-            return prefill_chunk(generation, num_tokens)
+            return prefill_sequence(sequence, budget)
 
-        engine._worker._prefill_chunk = cancel_then_prefill
+        engine._worker._generator._prefill_sequence = cancel_then_prefill
         _, end = await self.collect(self.submit(engine, max_tokens=10))
         self.assertEqual(end.reason, protocol.FinishReason.CANCELLED)
         self.assertEqual(end.usage.completion_tokens, 0)
         # The prefill keeps its cache: the same prompt goes on from there.
-        engine._worker._prefill_chunk = prefill_chunk
+        engine._worker._generator._prefill_sequence = prefill_sequence
         _, end = await self.collect(self.submit(engine, max_tokens=1))
         self.assertGreater(end.usage.cached_tokens, 0)
 
     async def test_requests_decode_in_one_batch(self):
         engine = await self.engine()
-        generator = engine._worker._decoding._generator
-        generator._make_batch = mock.Mock(wraps=generator._make_batch)
+        gen = engine._worker._generator
+        batch_sizes = []
+        queue_decode = gen._queue_decode
+
+        def record_batch():
+            batch_sizes.append(gen.num_decoding)
+            return queue_decode()
+
+        gen._queue_decode = record_batch
         # No await between the submits, so the three requests wait together.
         streams = [self.submit(engine, max_tokens=2) for _ in range(3)]
         await asyncio.gather(*(self.collect(stream) for stream in streams))
-        self.assertIn(mock.call(3), generator._make_batch.call_args_list)
+        self.assertIn(3, batch_sizes)
 
     async def test_prefill_stores_checkpoints(self):
         system = (5, protocol.CheckpointKind.SYSTEM)
@@ -368,22 +376,22 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         ]
         for trimmable, checkpoints, stored in cases:
             engine = await self.engine()
-            engine._worker._trimmable = trimmable
-            insert = mock.Mock(wraps=engine._worker._cache_store.insert_cache)
-            engine._worker._cache_store.insert_cache = insert
+            engine._worker._generator._trimmable = trimmable
+            keep = engine._worker._cache_store.keep
+            recorded = []
+
+            def record_keep(tokens, *, cache, sequence, kind="assistant"):
+                if kind != "assistant":
+                    recorded.append((len(tokens), kind, cache.lengths[sequence]))
+                return keep(tokens, cache=cache, sequence=sequence, kind=kind)
+
+            engine._worker._cache_store.keep = record_keep
             stream = self.submit(engine, checkpoints=checkpoints, max_tokens=1)
             await self.collect(stream)
-            # The other insert is of the finished request.
-            calls = [
-                c
-                for c in insert.call_args_list
-                if c.kwargs["cache_type"] != "assistant"
-            ]
-            found = [(len(c.kwargs["tokens"]), c.kwargs["cache_type"]) for c in calls]
-            self.assertEqual(found, list(stored))
-            # Each is a copy: the prefill does not move a stored cache on.
-            offsets = [c.kwargs["prompt_cache"][0].offset for c in calls]
-            self.assertEqual(offsets, [n for n, _ in stored])
+            self.assertEqual([(n, kind) for n, kind, _ in recorded], list(stored))
+            self.assertEqual(
+                [length for _, _, length in recorded], [n for n, _ in stored]
+            )
 
     async def test_close_ends_the_requests(self):
         engine = await self.engine()
@@ -506,14 +514,14 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_decode_ends_only_its_request(self):
         engine = await self.engine()
-        read_token = generations.Generation.read_token
+        read_token = core._Generation.read_token
 
         def broken_read(generation, token):
             if generation.max_tokens == 5:
                 raise RuntimeError("Injected decode failure")
             return read_token(generation, token)
 
-        with mock.patch.object(generations.Generation, "read_token", broken_read):
+        with mock.patch.object(core._Generation, "read_token", broken_read):
             with self.assertLogs(level="ERROR"):
                 # No await between the submits, so both decode together.
                 good = self.submit(engine, max_tokens=20)
@@ -547,7 +555,7 @@ class TestReadToken(unittest.TestCase):
         request = protocol.Request([0], text_state=state, params=params)
         reader, stop_reader = core._text_readers(machine, request)
         # The limit ends the request at its last token.
-        generation = generations.Generation(
+        generation = core._Generation(
             handle=0,
             request=protocol.Request([0]),
             max_tokens=len(tokens),

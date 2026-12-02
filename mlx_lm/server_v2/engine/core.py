@@ -3,30 +3,29 @@
 import asyncio
 import collections
 import contextlib
-import copy
 import dataclasses
 import enum
-import functools
 import itertools
 import logging
 import time
 import weakref
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from concurrent import futures
-from typing import Any, assert_never, get_args
+from typing import assert_never, get_args
 
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm import sample_utils, tokenizer_utils
+from mlx_lm import tokenizer_utils
+from mlx_lm.cache import PrefixCache
 from mlx_lm.generate import TextState, TextStateMachine
-from mlx_lm.models import cache
 from mlx_lm.server_v2 import settings
-from mlx_lm.server_v2.engine import distributed, errors, generations, protocol
+from mlx_lm.server_v2.engine import distributed, errors, generator, protocol
 
 __all__ = ["Engine", "EngineStatus"]
 
 _logger = logging.getLogger(__name__)
+_WARMUP_TOKENS = 256
 
 
 class EngineStatus(enum.StrEnum):
@@ -296,6 +295,8 @@ class Engine:
             self._dispatch(events)
             if closed:
                 return
+            if idle and not self._commands:
+                await loop.run_in_executor(self._executor, self._worker.clear_idle)
 
     async def _wait_for_command(self) -> None:
         """Wait for a command. Idle time is not a stall."""
@@ -323,6 +324,90 @@ class Engine:
             # A request that has left has no queue.
             if (queue := self._queues.get(handle)) is not None:
                 queue.put_nowait(request_events)
+
+
+@dataclasses.dataclass(eq=False, kw_only=True)
+class _Generation:
+    """A request being generated: its counters, detokenizer, and stop readers."""
+
+    handle: int
+    request: protocol.Request
+    # The token limit: the requested one, or the default within the context.
+    max_tokens: int
+
+    detokenizer: tokenizer_utils.StreamingDetokenizer
+    # Splits the text into content, reasoning and tool calls.
+    text_reader: TextStateMachine.Reader | None
+    # Finds the stop strings in the content; None without them.
+    stop_reader: TextStateMachine.Reader | None
+    eos_token_ids: frozenset[int]
+
+    num_cached: int = 0
+    num_generated: int = 0
+
+    @property
+    def usage(self) -> protocol.Usage:
+        """The token counts so far."""
+        return protocol.Usage(
+            prompt_tokens=len(self.request.tokens),
+            cached_tokens=self.num_cached,
+            completion_tokens=self.num_generated,
+        )
+
+    @property
+    def stop_string(self) -> str | None:
+        """The stop string that the text met; None if it met none."""
+        return None if self.stop_reader is None else self.stop_reader.stop_word
+
+    def read_token(
+        self, token: int
+    ) -> tuple[TextStateMachine.Delta, protocol.FinishReason | None]:
+        """Count and read a new token: its parsed text, and the reason if it ends here.
+
+        Advances the detokenizer and the readers, so read each token once.
+        """
+        self.num_generated += 1
+        reason = self._finish_reason(token)
+        final = reason is not None
+
+        delta = self._read_text(token, final=final)
+        if self.stop_reader is None:
+            return delta, reason
+
+        delta = self._cut_at_stop(delta, final=final)
+        if self.stop_reader.stopped:
+            return delta, protocol.FinishReason.STOP_STRING
+        return delta, reason
+
+    def _finish_reason(self, token: int) -> protocol.FinishReason | None:
+        """Why this token ends the request: end of sequence or the token limit."""
+        if token in self.eos_token_ids:
+            return protocol.FinishReason.EOS
+        if self.num_generated >= self.max_tokens:
+            return protocol.FinishReason.LENGTH
+        return None
+
+    def _read_text(self, token: int, *, final: bool) -> TextStateMachine.Delta:
+        """The text of a token, split into content, reasoning and tool calls."""
+        # The text of an end-of-sequence token is not in the response.
+        if token not in self.eos_token_ids:
+            self.detokenizer.add_token(token)
+        if final:
+            self.detokenizer.finalize()
+        text = self.detokenizer.last_segment
+
+        if self.text_reader is None:
+            return TextStateMachine.Delta(content=text)
+        return self.text_reader.finish(text) if final else self.text_reader.feed(text)
+
+    def _cut_at_stop(
+        self, delta: TextStateMachine.Delta, *, final: bool
+    ) -> TextStateMachine.Delta:
+        """The delta without the content from a stop string on."""
+        stop = self.stop_reader
+        cut = stop.finish(delta.content) if final else stop.feed(delta.content)
+        # A tool call that closes in this delta is complete: keep it on a stop too.
+        return dataclasses.replace(delta, content=cut.content)
 
 
 class _Worker:
@@ -355,38 +440,35 @@ class _Worker:
         self._eos_token_ids = frozenset(tokenizer.eos_token_ids)
         self._xtc_special_tokens = (*tokenizer.encode("\n"), *tokenizer.eos_token_ids)
 
-        # Whether every layer's cache can drop its last tokens.
-        self._trimmable = False
+        # Every live request from its submit to its end, by handle.
+        self._generations: dict[int, _Generation] = {}
 
-        # Every request from its submit to its end, by handle.
-        self._generations: dict[int, generations.Generation] = {}
-        self._waiting: collections.deque[generations.Generation] = collections.deque()
-        # One request at a time.
-        self._prefilling: generations.Generation | None = None
-
-        self._decoding: generations.Decoding | None = None
-        self._cache_store: cache.LRUPromptCache | None = None
+        self._generator: generator.Generator | None = None
+        self._cache_store: PrefixCache | None = None
 
         # The events of this step; the step returns them.
         self._events: _StepEvents = []
 
     def warm_up(self) -> int:
-        """Warm up the model, and make the batch and the cache.
+        """Warm up the model, and make the generator and the prefix cache.
 
         Return the vocabulary size.
         """
         distributed.sync_seed(self._group)
-        vocab_size, trimmable = _probe_model(self._model)
-        self._trimmable = _sync_trimmable(trimmable, group=self._group)
+        vocab_size = _probe_model(self._model)
 
-        self._cache_store = cache.LRUPromptCache(
-            max_size=self._config.prompt_cache_size,
+        self._cache_store = PrefixCache(
+            max_sequences=self._config.prompt_cache_size,
             max_bytes=self._config.prompt_cache_bytes,
+            group=self._group,
         )
-        self._decoding = generations.Decoding(
-            self._model, max_rows=self._config.decode_concurrency
+        self._generator = generator.Generator(
+            self._model,
+            decode_concurrency=self._config.decode_concurrency,
+            prefix_cache=self._cache_store,
+            prefill_step_size=self._config.prefill_step_size,
+            xtc_special_tokens=self._xtc_special_tokens,
         )
-
         return vocab_size
 
     def advance(self) -> tuple[_StepEvents, bool, bool]:
@@ -399,42 +481,42 @@ class _Worker:
             return self._take_events(), True, True
 
         self._step()
-        idle = self._is_idle
-        if idle and not self._commands:
-            # Nothing is left to run: free the memory once the queued work ends.
+        return self._take_events(), self._is_idle, False
+
+    def clear_idle(self) -> None:
+        """Free cached GPU buffers once queued work ends, if still idle."""
+        if self._is_idle and not self._commands:
             mx.synchronize()
             mx.clear_cache()
 
-        return self._take_events(), idle, False
-
     @property
     def _is_idle(self) -> bool:
-        """Whether there is no work: no request, and no row to remove."""
-        return not self._generations and self._decoding.is_empty
+        """Whether there is no live request or pending token."""
+        return not self._generations and len(self._generator) == 0
 
     def shut_down(self, status: EngineStatus) -> _StepEvents:
         """End the requests that are left, and free the memory; return the events."""
         for command in self._take_queued_commands():
             if isinstance(command, _Submit):
-                self._submit(command)
+                self._generations[command.handle] = self._new_generation(command)
 
         for generation in list(self._generations.values()):
             failure = protocol.FailedEvent(error=errors.UnavailableError(status))
-            self._finish(generation, event=failure)
+            self._finish(generation, event=failure, remove_from_generator=False)
 
         # The caller can keep the engine after close.
-        self._free_batch_and_cache()
+        self._free_generator_and_cache()
         return self._take_events()
 
-    def _free_batch_and_cache(self) -> None:
-        """Close and free the decode batch and the cache store."""
-        if self._decoding is not None:
+    def _free_generator_and_cache(self) -> None:
+        """Close and free the generator and the prefix cache."""
+        if self._generator is not None:
             try:
-                self._decoding.close()
+                self._generator.close()
             except Exception:
-                _logger.exception("Closing the decode batch failed.")
+                _logger.exception("Closing the generator failed.")
 
-        self._decoding = None
+        self._generator = None
         self._cache_store = None
         mx.clear_cache()
 
@@ -466,12 +548,20 @@ class _Worker:
         return [self._commands.popleft() for _ in range(len(self._commands))]
 
     def _submit(self, submission: _Submit) -> None:
-        """Make the generation of a new request, track it, and queue it last."""
+        """Make the generation of a new request, track it, and queue it."""
         generation = self._new_generation(submission)
+        checkpoints = _checkpoints_to_store(
+            submission.request, trimmable=self._generator.is_trimmable
+        )
+        self._generator.add(
+            submission.handle,
+            tokens=submission.request.tokens,
+            params=submission.request.params,
+            checkpoints=checkpoints,
+        )
         self._generations[submission.handle] = generation
-        self._waiting.append(generation)
 
-    def _new_generation(self, submission: _Submit) -> generations.Generation:
+    def _new_generation(self, submission: _Submit) -> _Generation:
         """The generation of a new request, before its prefill."""
         request = submission.request
         machine = self._machine
@@ -479,7 +569,7 @@ class _Worker:
             machine = self._no_tool_calls_machine
         text_reader, stop_reader = _text_readers(machine, request)
 
-        return generations.Generation(
+        return _Generation(
             handle=submission.handle,
             request=request,
             max_tokens=submission.max_tokens,
@@ -490,162 +580,46 @@ class _Worker:
         )
 
     def _cancel(self, handle: int) -> None:
-        """End the request with this handle, if it has not ended already.
-
-        A prefill keeps the cache it computed, as a decode row does.
-        """
+        """End the request with this handle, if it has not ended already."""
         if (generation := self._generations.get(handle)) is None:
             return
-
-        if generation is self._prefilling and generation.num_computed > 0:
-            self._store_cache(generation.prompt_cache, generation.prefilled_tokens)
 
         event = protocol.FinishedEvent(
             reason=protocol.FinishReason.CANCELLED, usage=generation.usage
         )
-        self._finish(generation, event=event)
+        self._finish(generation, event=event, keep_cache=True)
 
     def _step(self) -> None:
-        """One step: remove the ended rows, prefill, then decode one token each."""
-        # First: it frees memory, and stores the caches the prefill looks up.
-        for prompt_cache, all_tokens in self._decoding.remove_dropped():
-            self._store_cache(prompt_cache, all_tokens)
+        """Run one generator step and read the new tokens."""
+        step = self._generator.step()
 
-        self._prefill_step()
+        for handle, num_cached in step.cached.items():
+            self._generations[handle].num_cached = num_cached
 
-        for generation, token, logprobs in self._decoding.decode():
-            self._read_token(generation, token, logprobs=logprobs)
-
-    def _prefill_step(self) -> None:
-        """Prefill up to ``prefill_step_size`` prompt tokens, in arrival order.
-
-        One request at a time: the next starts when the current one decodes, if a
-        row is free.
-        """
-        tokens_left = self._config.prefill_step_size
-        while tokens_left > 0:
-            if self._prefilling is None:
-                if not self._waiting or self._decoding.is_full:
-                    return
-                self._start_prefill(self._waiting.popleft())
-            tokens_left -= self._prefill_request(self._prefilling, tokens_left)
-
-    def _prefill_request(
-        self, generation: generations.Generation, num_tokens: int
-    ) -> int:
-        """Prefill up to ``num_tokens``; return how many. A full prompt decodes."""
-        num_done = 0
-        while num_done < num_tokens and not generation.is_prefilled:
-            num_done += self._prefill_chunk(generation, num_tokens - num_done)
-        if generation.is_prefilled:
-            self._start_decode(generation)
-        return num_done
-
-    def _start_prefill(self, generation: generations.Generation) -> None:
-        """Move a waiting request into the prefill, with a cache to fill."""
-        self._prefilling = generation
-        prompt_cache, num_cached = self._fetch_cache(generation.request)
-        generation.prompt_cache = prompt_cache
-        generation.num_cached = num_cached
-        generation.num_prefilled = num_cached
-
-    def _fetch_cache(self, request: protocol.Request) -> tuple[list[Any], int]:
-        """A cache with the longest cached prefix of the prompt, and its length."""
-        tokens = request.tokens
-        # The last token goes to the decode batch.
-        earlier_tokens = list(tokens[:-1])
-        prompt_cache, rest = self._cache_store.fetch_nearest_cache(
-            model=None, tokens=earlier_tokens
-        )
-        if prompt_cache is None:
-            prompt_cache = cache.make_prompt_cache(self._model)
-
-        num_cached = len(tokens) - 1 - len(rest)
-        return prompt_cache, num_cached
-
-    def _prefill_chunk(
-        self, generation: generations.Generation, num_tokens: int
-    ) -> int:
-        """Prefill at most ``num_tokens`` more prompt tokens, and return how many."""
-        request = generation.request
-        start = generation.num_prefilled
-        checkpoints = _checkpoints_to_store(request, trimmable=self._trimmable)
-
-        # The last token goes to the decode batch.
-        chunk_end = _chunk_end(
-            start,
-            num_tokens=num_tokens,
-            prompt_end=len(request.tokens) - 1,
-            checkpoints=checkpoints,
-        )
-
-        chunk = mx.array(request.tokens[start:chunk_end])[None]
-        self._model(chunk, cache=generation.prompt_cache)
-        # Do not wait: the next decode step can queue behind the chunk.
-        mx.async_eval([c.state for c in generation.prompt_cache])
-        # Each chunk copies the growing cache; free the old copies.
-        mx.clear_cache()
-
-        generation.num_prefilled = chunk_end
-        for p, kind in checkpoints:
-            if p == chunk_end:
-                self._store_checkpoint(generation, kind)
-
-        return chunk_end - start
-
-    def _store_checkpoint(
-        self, generation: generations.Generation, kind: protocol.CheckpointKind
-    ) -> None:
-        """Store a copy of the prompt cache at the current prefill position."""
-        checkpoint = copy.deepcopy(generation.prompt_cache)
-        self._store_cache(checkpoint, generation.prefilled_tokens, cache_type=kind)
-
-    def _store_cache(
-        self,
-        prompt_cache: list[Any],
-        tokens: list[int],
-        *,
-        cache_type: str = "assistant",
-    ) -> None:
-        """Keep a cache in the cache store, at the same size on every rank."""
-        # A pipeline rank holds only its layers: every rank counts the largest.
-        nbytes = sum(c.nbytes for c in prompt_cache)
-        nbytes = distributed.all_max(self._group, nbytes)
-
-        self._cache_store.insert_cache(
-            model=None,
-            tokens=tokens,
-            prompt_cache=prompt_cache,
-            cache_type=cache_type,
-            nbytes=nbytes,
-        )
-
-    def _start_decode(self, generation: generations.Generation) -> None:
-        """Move a prefilled request into the decode batch."""
-        sampler, processors = _sampler_and_processors(
-            generation.request.params,
-            xtc_special_tokens=self._xtc_special_tokens,
-        )
-
-        # After the add: if it fails, the request is still in prefill.
-        self._decoding.add(generation, sampler=sampler, logits_processors=processors)
-        self._prefilling = None
+        for item in step.new_tokens:
+            generation = self._generations[item.handle]
+            for index, token in enumerate(item.tokens):
+                logprobs = (item.logprobs[index],) if item.logprobs else ()
+                if not self._read_token(generation, token, logprobs=logprobs):
+                    break
 
     def _read_token(
         self,
-        generation: generations.Generation,
+        generation: _Generation,
         token: int,
         *,
         logprobs: tuple[protocol.TokenLogprob, ...],
-    ) -> None:
-        """Send the text of a new token; end the request if the token ends it."""
+    ) -> bool:
+        """Send the text of a new token; return True if the request stays live."""
         try:
             delta, reason = generation.read_token(token)
         except Exception as e:
             _logger.exception("Request %d failed.", generation.handle)
             # The traceback frames hold the arrays of the failed step.
-            self._finish(generation, event=_failure(e.with_traceback(None)))
-            return
+            self._finish(
+                generation, event=_failure(e.with_traceback(None)), keep_cache=False
+            )
+            return False
 
         event = protocol.TokensEvent(token_ids=(token,), delta=delta, logprobs=logprobs)
         self._add_event(generation, event)
@@ -656,11 +630,11 @@ class _Worker:
                 usage=generation.usage,
                 stop_string=generation.stop_string,
             )
-            self._finish(generation, event=event)
+            self._finish(generation, event=event, keep_cache=True)
+            return False
+        return True
 
-    def _add_event(
-        self, generation: generations.Generation, event: protocol.Event
-    ) -> None:
+    def _add_event(self, generation: _Generation, event: protocol.Event) -> None:
         """Keep an event for the end of the step; only rank 0 sends events."""
         if self.rank == 0:
             self._events.append((generation.handle, event))
@@ -672,18 +646,15 @@ class _Worker:
 
     def _finish(
         self,
-        generation: generations.Generation,
+        generation: _Generation,
         *,
         event: protocol.FinishedEvent | protocol.FailedEvent,
+        remove_from_generator: bool = True,
+        keep_cache: bool = True,
     ) -> None:
         """End a request where it is, and send its last event."""
-        if generation is self._prefilling:
-            self._prefilling = None
-        elif generation in self._decoding:
-            # The next step removes its row, and keeps its cache.
-            self._decoding.drop(generation)
-        else:
-            self._waiting.remove(generation)
+        if remove_from_generator and self._generator is not None:
+            self._generator.remove([generation.handle], keep=keep_cache)
 
         del self._generations[generation.handle]
         self._add_event(generation, event)
@@ -714,6 +685,14 @@ def _check_request(request: protocol.Request, *, vocab_size: int) -> None:
     if text_state is not None and text_state not in get_args(TextState):
         raise errors.InvalidRequestError(f"Unknown text state {text_state!r}.")
 
+    previous = 0
+    for position, _ in request.checkpoints:
+        if not 0 < position < len(tokens) or position <= previous:
+            raise errors.InvalidRequestError(
+                "Checkpoints must strictly increase inside the prompt."
+            )
+        previous = position
+
 
 def _context_max_tokens(
     request: protocol.Request, *, default: int, context_length: int | None
@@ -739,42 +718,11 @@ def _context_max_tokens(
     return max_tokens
 
 
-def _probe_model(model: nn.Module) -> tuple[int, bool]:
-    """Run the model once; return its vocabulary size and whether its cache trims."""
-    prompt_cache = cache.make_prompt_cache(model)
-    if names := _unbatchable(prompt_cache):
-        raise ValueError(f"The cache of this model cannot batch: {names}.")
-
-    logits = model(mx.zeros((1, cache.KVCache.step), mx.uint32), cache=prompt_cache)
+def _probe_model(model: nn.Module) -> int:
+    """Run the model once; return its vocabulary size."""
+    logits = model(mx.zeros((1, _WARMUP_TOKENS), mx.uint32))
     mx.eval(logits)
-    vocab_size = logits.shape[-1]
-    return vocab_size, _all_trimmable(prompt_cache)
-
-
-def _unbatchable(prompt_cache: list[Any]) -> set[str]:
-    """The names of the cache classes that cannot join a batch."""
-    return {type(c).__name__ for c in prompt_cache if not hasattr(c, "merge")}
-
-
-def _all_trimmable(prompt_cache: list[Any]) -> bool:
-    """Whether every layer's cache can drop its last tokens, at any length."""
-    # A rotating cache trims only until it wraps, so it counts as not trimmable.
-    # A CacheList trims when all its caches do.
-    layers = []
-    for c in prompt_cache:
-        layers += c.caches if isinstance(c, cache.CacheList) else [c]
-
-    return all(type(c) is cache.KVCache for c in layers)
-
-
-def _sync_trimmable(trimmable: bool, *, group: mx.distributed.Group | None) -> bool:
-    """Whether the caches trim; the ranks must agree, or their cache stores differ."""
-    if distributed.all_min(group, trimmable) != distributed.all_max(group, trimmable):
-        raise ValueError(
-            "Some ranks can trim their caches and others cannot. Use tensor "
-            "parallelism for this model."
-        )
-    return trimmable
+    return logits.shape[-1]
 
 
 def _text_readers(
@@ -796,85 +744,22 @@ def _text_readers(
 def _checkpoints_to_store(
     request: protocol.Request, *, trimmable: bool
 ) -> tuple[tuple[int, protocol.CheckpointKind], ...]:
-    """The checkpoints where the prefill stores a copy of the prompt cache."""
-    # A trimmable cache's final entry also serves the user checkpoints.
-    if not trimmable:
-        user = protocol.CheckpointKind.USER
-        checkpoints = list(request.checkpoints)
-        # Without a user checkpoint, keep the prompt end for prompts that start with it.
-        if all(kind != user for _, kind in checkpoints):
-            prompt_end = len(request.tokens) - 1
-            checkpoints.append((prompt_end, user))
-        return tuple(checkpoints)
+    """The checkpoints where prefill stores a copy of the prompt cache."""
+    # A trimmable cache's final entry also serves user checkpoints.
+    if trimmable:
+        system = protocol.CheckpointKind.SYSTEM
+        return tuple((p, kind) for p, kind in request.checkpoints if kind == system)
 
-    system = protocol.CheckpointKind.SYSTEM
-    return tuple((p, kind) for p, kind in request.checkpoints if kind == system)
-
-
-def _chunk_end(
-    start: int,
-    *,
-    num_tokens: int,
-    prompt_end: int,
-    checkpoints: Sequence[tuple[int, protocol.CheckpointKind]],
-) -> int:
-    """The chunk end: ``start + num_tokens``, the prompt end or the next checkpoint."""
-    next_checkpoints = [p for p, _ in checkpoints if p > start]
-    return min(start + num_tokens, prompt_end, *next_checkpoints)
-
-
-def _sampler_and_processors(
-    params: settings.GenerationParams, *, xtc_special_tokens: tuple[int, ...]
-) -> tuple[sample_utils.Sampler, list[sample_utils.LogitsProcessor]]:
-    """The sampler and the logits processors of a request's parameters."""
-    sampler = _cached_sampler(
-        temperature=params.temperature,
-        top_p=params.top_p,
-        min_p=params.min_p,
-        top_k=params.top_k,
-        xtc_probability=params.xtc_probability,
-        xtc_threshold=params.xtc_threshold,
-        xtc_special_tokens=xtc_special_tokens,
-    )
-
-    # Processors can make arrays, so they belong on the engine thread.
-    processors = sample_utils.make_logits_processors(
-        logit_bias=params.logit_bias,
-        repetition_penalty=params.repetition_penalty,
-        repetition_context_size=params.repetition_context_size,
-        presence_penalty=params.presence_penalty,
-        presence_context_size=params.presence_context_size,
-        frequency_penalty=params.frequency_penalty,
-        frequency_context_size=params.frequency_context_size,
-    )
-
-    return sampler, processors
-
-
-# TODO(michalk8): Equal settings must share one sampler object, so the batch samples
-# them in one call; each new value compiles again, and its graph is never freed.
-# Pass them as arrays and vmap.
-@functools.lru_cache(maxsize=256)
-def _cached_sampler(
-    *,
-    temperature: float,
-    top_p: float,
-    min_p: float,
-    top_k: int,
-    xtc_probability: float,
-    xtc_threshold: float,
-    xtc_special_tokens: tuple[int, ...],
-) -> sample_utils.Sampler:
-    """One sampler per setting, so the batch samples equal requests in one call."""
-    return sample_utils.make_sampler(
-        temperature,
-        top_p=top_p,
-        min_p=min_p,
-        top_k=top_k,
-        xtc_probability=xtc_probability,
-        xtc_threshold=xtc_threshold,
-        xtc_special_tokens=list(xtc_special_tokens),
-    )
+    user = protocol.CheckpointKind.USER
+    checkpoints = list(request.checkpoints)
+    prompt_end = len(request.tokens) - 1
+    if (
+        prompt_end > 0
+        and all(kind != user for _, kind in checkpoints)
+        and all(p != prompt_end for p, _ in checkpoints)
+    ):
+        checkpoints.append((prompt_end, user))
+    return tuple(checkpoints)
 
 
 def _failure(error: Exception) -> protocol.FailedEvent:

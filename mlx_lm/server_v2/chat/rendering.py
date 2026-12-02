@@ -249,10 +249,10 @@ def _checkpoints(
         checkpoints[system_position] = protocol.CheckpointKind.SYSTEM
 
     for position in _next_turn_checkpoints(render, messages, tokens=tokens):
-        if position > (system_position or 0):
+        if 0 < position < len(tokens) and position > (system_position or 0):
             checkpoints.setdefault(position, protocol.CheckpointKind.USER)
 
-    return tuple(checkpoints.items())
+    return tuple(sorted(checkpoints.items()))
 
 
 def _system_checkpoint(

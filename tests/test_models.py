@@ -222,31 +222,30 @@ class TestModels(unittest.TestCase):
             )
             self.assertTrue(mx.allclose(got[sequence : sequence + 1], want, atol=1e-4))
 
+    @staticmethod
+    def _single_layer_cache(
+        num_heads: int,
+        key_dim: int,
+        *,
+        batch_size: int = 1,
+        window: int | None = None,
+        token_storage=DenseTokenStorage,
+    ) -> ModelCache:
+        layer = KVCache(
+            num_heads=num_heads,
+            key_dim=key_dim,
+            dtype=mx.float32,
+            window=window,
+            token_storage=token_storage,
+        )
+        cache = ModelCache([layer])
+        cache.allocate_sequences(num_sequences=batch_size)
+        return cache
+
     def test_quantized_sdpa(self):
-        cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=1,
-                    key_dim=32,
-                    dtype=mx.float32,
-                    token_storage=DenseTokenStorage,
-                )
-            ]
-        )
-        quant_cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=1,
-                    key_dim=32,
-                    dtype=mx.float32,
-                    token_storage=make_token_storage(
-                        bits=8, group_size=32, quantize_from=256
-                    ),
-                )
-            ]
-        )
-        cache.allocate_sequence()
-        quant_cache.allocate_sequence()
+        cache = self._single_layer_cache(1, 32)
+        quant_storage = make_token_storage(bits=8, group_size=32, quantize_from=256)
+        quant_cache = self._single_layer_cache(1, 32, token_storage=quant_storage)
 
         k = 1e-1 * mx.random.normal(shape=(1, 1, 256, 32))
         v = 1e-1 * mx.random.normal(shape=(1, 1, 256, 32))
@@ -290,28 +289,11 @@ class TestModels(unittest.TestCase):
         # reshape of the scores.
         B, n_q_heads, n_kv_heads, L, D = 2, 8, 2, 16, 32
 
-        cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=n_kv_heads,
-                    key_dim=D,
-                    dtype=mx.float32,
-                    token_storage=DenseTokenStorage,
-                )
-            ]
+        cache = self._single_layer_cache(n_kv_heads, D, batch_size=B)
+        quant_storage = make_token_storage(bits=8, group_size=32)
+        quant_cache = self._single_layer_cache(
+            n_kv_heads, D, batch_size=B, token_storage=quant_storage
         )
-        quant_cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=n_kv_heads,
-                    key_dim=D,
-                    dtype=mx.float32,
-                    token_storage=make_token_storage(bits=8, group_size=32),
-                )
-            ]
-        )
-        cache.allocate_sequences(num_sequences=B)
-        quant_cache.allocate_sequences(num_sequences=B)
 
         k = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
         v = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
@@ -342,28 +324,11 @@ class TestModels(unittest.TestCase):
         # query head's mask must meet its own scores after the GQA reshape.
         B, n_q_heads, n_kv_heads, L, D = 1, 4, 2, 8, 32
 
-        cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=n_kv_heads,
-                    key_dim=D,
-                    dtype=mx.float32,
-                    token_storage=DenseTokenStorage,
-                )
-            ]
+        cache = self._single_layer_cache(n_kv_heads, D, batch_size=B)
+        quant_storage = make_token_storage(bits=8, group_size=32)
+        quant_cache = self._single_layer_cache(
+            n_kv_heads, D, batch_size=B, token_storage=quant_storage
         )
-        quant_cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=n_kv_heads,
-                    key_dim=D,
-                    dtype=mx.float32,
-                    token_storage=make_token_storage(bits=8, group_size=32),
-                )
-            ]
-        )
-        cache.allocate_sequences(num_sequences=B)
-        quant_cache.allocate_sequences(num_sequences=B)
 
         k = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
         v = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
@@ -2100,17 +2065,7 @@ class TestModels(unittest.TestCase):
         full_attention = plamo3.layers.Attention(args, layer_idx=1)
         full_rope = CountingRoPE(full_attention.rope)
         full_attention.rope = full_rope
-        full_cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=args.num_key_value_heads,
-                    key_dim=args.head_dim,
-                    dtype=mx.float32,
-                    token_storage=DenseTokenStorage,
-                )
-            ]
-        )
-        full_cache.allocate_sequence()
+        full_cache = self._single_layer_cache(args.num_key_value_heads, args.head_dim)
         mx.eval(
             full_attention(hidden, cache=full_cache.allocate_tokens(num_tokens=3)[0])
         )
@@ -2132,18 +2087,9 @@ class TestModels(unittest.TestCase):
         sliding_attention = plamo3.layers.Attention(args, layer_idx=0)
         sliding_rope = CountingRoPE(sliding_attention.rope)
         sliding_attention.rope = sliding_rope
-        sliding_cache = ModelCache(
-            [
-                KVCache(
-                    num_heads=args.num_key_value_heads,
-                    key_dim=args.head_dim,
-                    dtype=mx.float32,
-                    window=args.window_size + 1,
-                    token_storage=DenseTokenStorage,
-                )
-            ]
+        sliding_cache = self._single_layer_cache(
+            args.num_key_value_heads, args.head_dim, window=args.window_size + 1
         )
-        sliding_cache.allocate_sequence()
         mx.eval(
             sliding_attention(
                 hidden, cache=sliding_cache.allocate_tokens(num_tokens=3)[0]

@@ -98,29 +98,15 @@ def stock_mask(indexer, x, cache):
 
 def make_index_caches(indexer, dtype):
     """Stock and indexer KeyCache ModelCaches for one sequence."""
-    stock = ModelCache(
-        [
-            KeyCache(
-                num_heads=1,
-                key_dim=indexer.head_dim,
-                dtype=dtype,
-                token_storage=DenseTokenStorage,
-            )
-        ]
-    )
+    kwargs = {
+        "num_heads": 1,
+        "key_dim": indexer.head_dim,
+        "dtype": dtype,
+        "token_storage": DenseTokenStorage,
+    }
+    stock = ModelCache([KeyCache(**kwargs)])
     stock.allocate_sequence()
-    keys_layer = KeyCache(
-        num_heads=1,
-        key_dim=indexer.head_dim,
-        dtype=dtype,
-        token_storage=DenseTokenStorage,
-    )
-    blocks_layer = KeyCache(
-        num_heads=1,
-        key_dim=indexer.head_dim,
-        dtype=dtype,
-        token_storage=DenseTokenStorage,
-    )
+    keys_layer, blocks_layer = KeyCache(**kwargs), KeyCache(**kwargs)
     indexer_cache = ModelCache([(keys_layer, blocks_layer)])
     indexer_cache.allocate_sequence()
     return stock, indexer_cache, keys_layer, blocks_layer

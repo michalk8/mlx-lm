@@ -2,6 +2,7 @@
 
 import time
 from dataclasses import dataclass, field
+from typing import Self
 
 import mlx.core as mx
 
@@ -120,7 +121,7 @@ class BatchStats(BatchCounters):
         """Interval time spent neither decoding nor processing prompts."""
         return max(0.0, self.wall_time - self.prompt_time - self.decode_time)
 
-    def __iadd__(self, other: "BatchStats") -> "BatchStats":
+    def __iadd__(self, other: "BatchStats") -> Self:
         self.prompt_tokens += other.prompt_tokens
         self.prompt_time += other.prompt_time
         self.generation_tokens += other.generation_tokens

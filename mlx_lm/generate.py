@@ -1186,23 +1186,23 @@ class BatchResponse:
             ``return_logprobs=True``.
     """
 
-    texts: List[str]
+    texts: list[str]
     stats: BatchStats
-    token_ids: Optional[List[List[int]]] = None
-    logprobs: Optional[List[List[float]]] = None
+    token_ids: list[list[int]] | None = None
+    logprobs: list[list[float]] | None = None
 
 
 def batch_generate(
     model,
     tokenizer,
-    prompts: List[List[int]],
-    max_tokens: Union[int, List[int]] = 128,
+    prompts: list[list[int]],
+    max_tokens: int | list[int] = 128,
     verbose: bool = False,
     return_token_ids: bool = False,
     return_logprobs: bool = False,
-    sampler: Optional[Sampler] = None,
-    logits_processors: Optional[List[LogitsProcessor]] = None,
-    max_kv_size: Optional[int] = None,
+    sampler: Sampler | None = None,
+    logits_processors: list[LogitsProcessor] | None = None,
+    max_kv_size: int | None = None,
     **kwargs,
 ) -> BatchResponse:
     """

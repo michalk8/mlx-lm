@@ -4234,7 +4234,7 @@ class TestModels(unittest.TestCase):
         self.assertNotIn("lm_head.weight", sanitized)
 
     def test_granitemoehybrid_padded_batch(self):
-        from mlx_lm.generate import BatchGenerator, generate_step
+        from mlx_lm.generate import generate_step
         from mlx_lm.models import granitemoehybrid
 
         # Regression for #1908: the SSM update must use cache.lengths.
@@ -4273,15 +4273,23 @@ class TestModels(unittest.TestCase):
 
         _, alone = next(generate_step(mx.array([7, 8, 9]), model, max_tokens=1))
 
-        gen = BatchGenerator(model, max_tokens=1)
-        uids = gen.insert([list(range(1, 13)), [7, 8, 9]])
-        got = {}
-        while len(got) < 2:
-            for r in gen.next_generated():
-                got[r.uid] = r.logprobs
-        gen.close()
+        c0 = model.create_cache()
+        c0.allocate_sequence()
+        model(mx.array([list(range(1, 12))]), cache=c0.allocate_tokens(num_tokens=11))
 
-        err = mx.abs(got[uids[1]] - alone).max().item()
+        c1 = model.create_cache()
+        c1.allocate_sequence()
+        model(mx.array([[7, 8]]), cache=c1.allocate_tokens(num_tokens=2))
+
+        batch = model.create_cache()
+        batch.copy_sequence_from(c0, sequence=0)
+        batch.copy_sequence_from(c1, sequence=0)
+        logits = model(
+            mx.array([[12], [9]]), cache=batch.allocate_tokens(num_tokens=1)
+        )[1, 0]
+        got = logits - mx.logsumexp(logits, keepdims=True)
+
+        err = mx.abs(got - alone).max().item()
         self.assertLess(err, 1e-5)
 
     def test_laguna_sanitize(self):
@@ -5787,7 +5795,6 @@ class TestModels(unittest.TestCase):
                 )
 
     def test_minimax_m3_vl(self):
-        from mlx_lm.generate import _merge_caches
         from mlx_lm.models import minimax_m3_vl
 
         blk, topk = 4, 2
@@ -5856,11 +5863,13 @@ class TestModels(unittest.TestCase):
             same = bool(mx.allclose(model(x), dense(x), atol=1e-5))
             self.assertEqual(same, n <= budget, f"length {n}")
 
-        # A batched cache holds a per-row offset array and advances it in place.
+        # A batched cache holds per-row offsets and advances them in place.
         n = budget * 5
         ids = mx.arange(n)[None] % base["vocab_size"]
         want = model(ids)
-        got = model(ids, cache=_merge_caches([model.make_cache()]))
+        cache = model.create_cache()
+        cache.allocate_sequence()
+        got = model(ids, cache=cache.allocate_tokens(num_tokens=n))
         self.assertTrue(mx.allclose(got, want, atol=1e-5))
 
     @unittest.skipIf(

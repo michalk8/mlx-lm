@@ -362,8 +362,7 @@ class MLXLM(LM):
             max_tokens=max_tokens,
             verbose=True,
             sampler=self._sampler,
-            prefill_batch_size=self._batch_size,
-            completion_batch_size=self._batch_size,
+            decode_concurrency=self._batch_size,
         ).texts
 
         for e, (text, opt) in enumerate(zip(completions, options)):

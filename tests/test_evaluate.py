@@ -195,8 +195,7 @@ class TestMLXLM(unittest.TestCase):
         """--batch-size bounds generation, not just loglikelihood scoring."""
         lm = self._make_lm(max_tokens=None, batch_size=4)
         kwargs = self._run_generate_until(lm, [{"until": ["\n\n"]}] * 6)
-        self.assertEqual(kwargs["prefill_batch_size"], 4)
-        self.assertEqual(kwargs["completion_batch_size"], 4)
+        self.assertEqual(kwargs["decode_concurrency"], 4)
 
 
 if __name__ == "__main__":

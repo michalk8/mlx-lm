@@ -4,7 +4,6 @@ import concurrent.futures
 import functools
 import importlib
 import os
-import random
 import tempfile
 import unittest
 from typing import List
@@ -13,9 +12,8 @@ from unittest import mock
 import mlx.core as mx
 
 from mlx_lm import cache_prompt
-from mlx_lm.cache import DenseTokenStorage, ModelCache, QuantizedEncoding
+from mlx_lm.cache import DenseTokenStorage, ModelCache, PrefixCache, QuantizedEncoding
 from mlx_lm.generate import (
-    BatchGenerator,
     GenerationResponse,
     StopSequences,
     batch_generate,
@@ -24,7 +22,6 @@ from mlx_lm.generate import (
     speculative_generate_step,
     stream_generate,
 )
-from mlx_lm.models.cache import KVCache, RotatingKVCache, make_prompt_cache
 from mlx_lm.sample_utils import make_logits_processors, make_sampler
 from mlx_lm.utils import load
 from tests.test_cache import tiny_llama, tiny_qwen3_next
@@ -176,24 +173,30 @@ class TestGenerate(unittest.TestCase):
                 self.assertEqual([t for t, _, _ in gen], expected)
 
     def test_generate_step_with_a_model_cache(self):
-        # Two turns in one ModelCache give the tokens of two turns in the legacy
-        # caches.
+        # Two turns in one ModelCache match one fresh turn over the full history.
         turns = [
             mx.array(self.tokenizer.encode("Write a story about Einstein")),
             mx.array(self.tokenizer.encode(" Now a poem about him.")),
         ]
         model_cache = self.model.create_cache()
-        generated = []
-        for prompt_cache in (make_prompt_cache(self.model), model_cache):
-            tokens = []
-            for prompt in turns:
-                for token, _ in generate_step(
-                    prompt, self.model, max_tokens=8, prompt_cache=prompt_cache
-                ):
-                    tokens.append(token)
-            generated.append(tokens)
+        turn0 = [
+            token
+            for token, _ in generate_step(
+                turns[0], self.model, max_tokens=8, prompt_cache=model_cache
+            )
+        ]
+        turn1 = [
+            token
+            for token, _ in generate_step(
+                turns[1], self.model, max_tokens=8, prompt_cache=model_cache
+            )
+        ]
 
-        self.assertEqual(generated[0], generated[1])
+        full_prompt = mx.concatenate([turns[0], mx.array(turn0), turns[1]])
+        expected_turn1 = [
+            token for token, _ in generate_step(full_prompt, self.model, max_tokens=8)
+        ]
+        self.assertEqual(turn1, expected_turn1)
         # Each turn's prompt and the 8 tokens generated after it.
         expected_length = sum(len(prompt) + 8 for prompt in turns)
         self.assertEqual(model_cache.lengths, (expected_length,))
@@ -284,15 +287,6 @@ class TestGenerate(unittest.TestCase):
             ),
             # Generation continues one sequence.
             generate_step(prompt, self.model, prompt_cache=two_sequences),
-            # A legacy list holds both models' caches.
-            speculative_generate_step(
-                prompt,
-                self.model,
-                self.model,
-                prompt_cache=make_prompt_cache(self.model)
-                + make_prompt_cache(self.model),
-                draft_cache=self.model.create_cache(),
-            ),
             # Both models' caches hold the same tokens.
             speculative_generate_step(
                 prompt,
@@ -372,15 +366,14 @@ class TestGenerate(unittest.TestCase):
             num_embeddings / prefill_step_size < num_prompt_processing_callbacks
         )
 
-    def test_batch_matches_single(self):
-
+    def _chat_prompts(self):
         prompts = [
             "Write a story about Einstein",
             "Hi",
             "What time is it?",
             "How tall is Mt Everest?",
         ]
-        prompts = [
+        return [
             self.tokenizer.apply_chat_template(
                 [{"role": "user", "content": p}],
                 tokenize=True,
@@ -389,259 +382,103 @@ class TestGenerate(unittest.TestCase):
             for p in prompts
         ]
 
-        gen = BatchGenerator(
-            self.model, stop_tokens=self.tokenizer.eos_token_ids, max_tokens=1
+    def test_batch_matches_single(self):
+        prompts = self._chat_prompts()
+        response = batch_generate(
+            self.model,
+            self.tokenizer,
+            prompts,
+            max_tokens=4,
+            return_token_ids=True,
+            return_logprobs=True,
         )
-        uids = gen.insert(prompts)
-        batch_responses = {r.uid: r for r in gen.next_generated()}
 
-        # Do a test for each prompt the logits are close
-        for e, prompt in enumerate(prompts):
-
-            for response in stream_generate(
-                self.model, self.tokenizer, prompt, max_tokens=1
-            ):
-                blp = batch_responses[uids[e]].logprobs
-                lp = response.logprobs
-                self.assertTrue(mx.allclose(blp, lp))
-                break
+        for i, prompt in enumerate(prompts):
+            single = [
+                r
+                for r in stream_generate(
+                    self.model, self.tokenizer, prompt, max_tokens=4
+                )
+                if r.finish_reason != "stop"
+            ]
+            self.assertEqual(response.token_ids[i], [r.token for r in single])
+            for got, r in zip(response.logprobs[i], single, strict=True):
+                self.assertAlmostEqual(got, r.logprobs[r.token].item(), places=4)
 
     def test_many_batches(self):
-
-        prompts = [
-            "Write a story about Einstein",
-            "Hi",
-            "What time is it?",
-            "How tall is Mt Everest?",
-        ]
-        prompts = [
-            self.tokenizer.apply_chat_template(
-                [{"role": "user", "content": p}],
-                tokenize=True,
-                add_generation_prompt=True,
-            )
-            for p in prompts
-        ]
-
-        gen = BatchGenerator(
+        prompts = self._chat_prompts()
+        response = batch_generate(
             self.model,
-            stop_tokens=self.tokenizer.eos_token_ids,
-            max_tokens=1,
-            prefill_batch_size=2,
+            self.tokenizer,
+            prompts,
+            max_tokens=4,
+            decode_concurrency=2,
             prefill_step_size=8,
-            completion_batch_size=3,
+            return_token_ids=True,
         )
-        uids = gen.insert(prompts)
-        batch_responses = {}
-        not_in = True
-        iters = 0
-        while responses := gen.next_generated():
-            for r in responses:
-                not_in &= r.uid not in batch_responses
-                batch_responses[r.uid] = r
-            iters += 1
-        # only one token per prompt means only one response per prompt
-        self.assertTrue(not_in)
 
-        # completion batch size is too small for a single iteration
-        self.assertTrue(iters > 1)
-
-        # Do a test for each prompt the logits are close
-        for e, prompt in enumerate(prompts):
-
-            for response in stream_generate(
-                self.model, self.tokenizer, prompt, max_tokens=1
-            ):
-                blp = batch_responses[uids[e]].logprobs
-                lp = response.logprobs
-                self.assertTrue(mx.allclose(blp, lp))
-                break
+        for i, prompt in enumerate(prompts):
+            expected = [
+                r.token
+                for r in stream_generate(
+                    self.model, self.tokenizer, prompt, max_tokens=4
+                )
+                if r.finish_reason != "stop"
+            ]
+            self.assertEqual(response.token_ids[i], expected)
 
     def test_batch_unique_max_toks(self):
-        prompts = [
-            "Write a story about Einstein",
-            "Hi",
-            "What time is it?",
-            "How tall is Mt Everest?",
-        ]
-        prompts = [
-            self.tokenizer.apply_chat_template(
-                [{"role": "user", "content": p}],
-                tokenize=True,
-                add_generation_prompt=True,
-            )
-            for p in prompts
-        ]
-
-        gen = BatchGenerator(
-            self.model,
-            stop_tokens=self.tokenizer.eos_token_ids,
-            prefill_batch_size=2,
-            prefill_step_size=8,
-            completion_batch_size=3,
-        )
+        prompts = self._chat_prompts()
         num_toks = [2, 3, 4, 5]
-        uids = gen.insert(prompts, max_tokens=num_toks)
-        batch_responses = {uid: [] for uid in uids}
-        while responses := gen.next_generated():
-            for r in responses:
-                batch_responses[r.uid].append(r.token)
+        response = batch_generate(
+            self.model,
+            self.tokenizer,
+            prompts,
+            max_tokens=num_toks,
+            decode_concurrency=3,
+            prefill_step_size=8,
+            return_token_ids=True,
+        )
 
-        # Do a test for each prompt the logits are close
-        for e, prompt in enumerate(prompts):
-
-            tokens = []
-            for response in stream_generate(
-                self.model,
-                self.tokenizer,
-                prompt,
-                max_tokens=num_toks[e],
-            ):
-                tokens.append(response.token)
-
-            batch_tokens = batch_responses[uids[e]]
-            self.assertEqual(tokens, batch_tokens)
+        for i, prompt in enumerate(prompts):
+            expected = [
+                r.token
+                for r in stream_generate(
+                    self.model, self.tokenizer, prompt, max_tokens=num_toks[i]
+                )
+                if r.finish_reason != "stop"
+            ]
+            self.assertEqual(response.token_ids[i], expected)
 
     def test_batch_sliding_window(self):
-        prompts = [
-            "Write a story about Einstein",
-            "Hi",
-            "What time is it?",
-            "How tall is Mt Everest?",
-        ]
-        prompts = [
-            self.tokenizer.apply_chat_template(
-                [{"role": "user", "content": p}],
-                tokenize=True,
-                add_generation_prompt=True,
-            )
-            for p in prompts
-        ]
-
-        self.model.make_cache = lambda: [
-            RotatingKVCache(max_size=4) for _ in self.model.layers
-        ]
-        self.addCleanup(delattr, self.model, "make_cache")
-        batch_gen = BatchGenerator(
+        prompts = self._chat_prompts()
+        response = batch_generate(
             self.model,
-            stop_tokens=self.tokenizer.eos_token_ids,
+            self.tokenizer,
+            prompts,
             max_tokens=10,
-            prefill_batch_size=1,
+            max_kv_size=8,
+            decode_concurrency=2,
             prefill_step_size=8,
-            completion_batch_size=2,
+            return_token_ids=True,
+            return_logprobs=True,
         )
-        uids = batch_gen.insert(prompts)
-        batch_responses = {uid: [] for uid in uids}
-        while responses := batch_gen.next_generated():
-            for r in responses:
-                batch_responses[r.uid].append(r.logprobs)
 
-        for e, uid in enumerate(uids):
-            for i, response in enumerate(
-                stream_generate(
+        for i, prompt in enumerate(prompts):
+            single = [
+                r
+                for r in stream_generate(
                     self.model,
                     self.tokenizer,
-                    prompts[e],
+                    prompt,
                     max_tokens=10,
-                    # The legacy caches, with the window above, like the batch.
-                    prompt_cache=make_prompt_cache(self.model),
+                    max_kv_size=8,
                 )
-            ):
-                batch_logprobs = batch_responses[uid][i]
-                logprobs = response.logprobs
-                self.assertTrue(
-                    mx.allclose(batch_logprobs, logprobs, rtol=1e-4, atol=1e-4)
-                )
-
-    def test_batch_generate_with_logits_processors(self):
-        """Test that batch_generate with logits_processors produces correct results."""
-        logit_bias = {0: 2000.0, 1: -2000.0}
-        processors = make_logits_processors(logit_bias)
-
-        batch_gen = BatchGenerator(
-            self.model,
-            max_tokens=1,
-            logits_processors=processors,
-        )
-        prompt = self.tokenizer.encode("hello")
-        batch_gen.insert([prompt])
-        response = batch_gen.next_generated()[0]
-        logprobs = response.logprobs
-        self.assertEqual(logprobs[0].item(), 0.0)
-        self.assertEqual(logprobs.argmin().item(), 1)
-
-        del batch_gen
-
-        logit_bias = {0: 2000.0}
-        processors = make_logits_processors(logit_bias)
-        batch_gen = BatchGenerator(
-            self.model,
-            max_tokens=1,
-            logits_processors=processors,
-        )
-
-        (uid0,) = batch_gen.insert([prompt])
-
-        logit_bias = {1: 2000.0}
-        processors = make_logits_processors(logit_bias)
-        (uid1,) = batch_gen.insert([prompt], logits_processors=[processors])
-
-        logit_bias = {2: 2000.0}
-        processors = make_logits_processors(logit_bias)
-        (uid2,) = batch_gen.insert([prompt], logits_processors=[processors])
-
-        responses = batch_gen.next_generated()
-        responses = {response.uid: response for response in responses}
-        self.assertEqual(responses[uid0].logprobs[0].item(), 0.0)
-        self.assertEqual(responses[uid1].logprobs[1].item(), 0.0)
-        self.assertEqual(responses[uid2].logprobs[2].item(), 0.0)
-
-    def test_batch_generate_processor_tokens_match_prompt_on_first_step(self):
-        prompt = self.tokenizer.encode("hello")
-        seen = []
-
-        def processor(tokens, logits):
-            seen.append(tokens)
-            return logits
-
-        batch_gen = BatchGenerator(
-            self.model,
-            max_tokens=1,
-            logits_processors=[processor],
-        )
-        batch_gen.insert([prompt])
-        batch_gen.next_generated()
-
-        self.assertTrue(hasattr(seen[0], "shape"))
-        self.assertEqual(seen[0].tolist(), prompt)
-
-    def test_batch_processor_survive_a_request_without_it(self):
-        prompt = self.tokenizer.encode("hello")
-
-        def run(batch_gen, uid):
-            n = 0
-            while True:
-                for r in batch_gen.next_generated():
-                    if r.uid == uid:
-                        n += 1
-                        if r.finish_reason is not None:
-                            return n
-
-        batch_gen = BatchGenerator(self.model, max_tokens=3)
-        (uid,) = batch_gen.insert([prompt])
-        run(batch_gen, uid)
-
-        calls = []
-
-        def processor(tokens, logits):
-            calls.append(len(tokens))
-            return logits
-
-        (uid,) = batch_gen.insert([prompt], logits_processors=[[processor]])
-        n_tokens = run(batch_gen, uid)
-        # One call per generated token, plus the step that sampled the token
-        # after the last one returned
-        self.assertEqual(len(calls), n_tokens + 1)
+                if r.finish_reason != "stop"
+            ]
+            self.assertEqual(response.token_ids[i], [r.token for r in single])
+            for got, r in zip(response.logprobs[i], single, strict=True):
+                self.assertAlmostEqual(got, r.logprobs[r.token].item(), places=4)
 
     def test_batch_generate_function_with_logits_processors(self):
         """Test that batch_generate function with logits_processors produces correct results."""
@@ -660,368 +497,40 @@ class TestGenerate(unittest.TestCase):
         generated_token = self.tokenizer.encode(response.texts[0])[0]
         self.assertEqual(generated_token, 0)
 
-    def test_batch_generate_with_samplers(self):
-        """Test that batch_generate with logits_processors produces correct results."""
-        batch_gen = BatchGenerator(
+    def test_batch_generate_with_sampler(self):
+        prompts = [self.tokenizer.encode("hello"), self.tokenizer.encode("hi")]
+        response = batch_generate(
             self.model,
-            max_tokens=1,
-            sampler=lambda _: mx.array([1]),
+            self.tokenizer,
+            prompts,
+            max_tokens=2,
+            sampler=lambda lp: mx.ones((lp.shape[0],), dtype=mx.uint32),
+            return_token_ids=True,
         )
-        prompt = self.tokenizer.encode("hello")
-        batch_gen.insert([prompt])
-        response = batch_gen.next_generated()[0]
-        self.assertEqual(response.token, 1)
+        self.assertEqual(response.token_ids, [[1, 1], [1, 1]])
 
-        del batch_gen
+    def test_batch_generate_prefix_cache(self):
+        prompts = self._chat_prompts()
+        prefix_cache = PrefixCache(max_sequences=len(prompts))
 
-        batch_gen = BatchGenerator(
+        first = batch_generate(
             self.model,
-            max_tokens=1,
-            sampler=lambda _: mx.array([1]),
+            self.tokenizer,
+            prompts,
+            max_tokens=4,
+            prefix_cache=prefix_cache,
+            return_token_ids=True,
         )
-
-        (uid0,) = batch_gen.insert([prompt])
-        uid1, uid2 = batch_gen.insert(
-            [prompt, prompt],
-            samplers=[lambda _: mx.array([2]), lambda _: mx.array([3])],
-        )
-
-        responses = batch_gen.next_generated()
-        responses = {response.uid: response for response in responses}
-        self.assertEqual(responses[uid0].token, 1)
-        self.assertEqual(responses[uid1].token, 2)
-        self.assertEqual(responses[uid2].token, 3)
-
-    def test_batch_generate_with_stop_sequences(self):
-        """Per-sequence stop_sequences stop on different tokens."""
-        batch_gen = BatchGenerator(
+        second = batch_generate(
             self.model,
-            max_tokens=10,
+            self.tokenizer,
+            prompts,
+            max_tokens=4,
+            prefix_cache=prefix_cache,
+            return_token_ids=True,
         )
-        prompt = self.tokenizer.encode("hello")
-
-        ss_0 = StopSequences([[0]])
-        ss_1 = StopSequences([[1]])
-        ss_2 = StopSequences([[2]])
-
-        processor_0 = make_logits_processors({0: 2000.0})
-        processor_1 = make_logits_processors({1: 2000.0})
-        processor_2 = make_logits_processors({2: 2000.0})
-
-        uid0, uid1, uid2 = batch_gen.insert(
-            [prompt, prompt, prompt],
-            logits_processors=[processor_0, processor_1, processor_2],
-            stop_sequences=[ss_0, ss_1, ss_2],
-        )
-
-        responses = batch_gen.next_generated()
-        responses = {response.uid: response for response in responses}
-
-        self.assertEqual(responses[uid0].token, 0)
-        self.assertEqual(responses[uid1].token, 1)
-        self.assertEqual(responses[uid2].token, 2)
-        self.assertEqual(responses[uid0].finish_reason, "stop")
-        self.assertEqual(responses[uid1].finish_reason, "stop")
-        self.assertEqual(responses[uid2].finish_reason, "stop")
-
-    def test_batch_continued_generation(self):
-        for rotating in [False, True]:
-            if rotating:
-                self.model.make_cache = lambda: [
-                    RotatingKVCache(max_size=4) for _ in self.model.layers
-                ]
-                self.addCleanup(delattr, self.model, "make_cache")
-
-            # Make the prompts
-            prompts_a = [
-                "Write a story about Einstein",
-                "Hi",
-                "What time is it?",
-                "How tall is Mt Everest?",
-            ]
-            prompts_a = [
-                self.tokenizer.apply_chat_template(
-                    [{"role": "user", "content": p}],
-                    tokenize=True,
-                    add_generation_prompt=True,
-                )
-                for p in prompts_a
-            ]
-            prompts_b = [
-                "Another one",
-                "sup?",
-                "And how about the date?",
-                "Mt Olympus?",
-            ]
-            prompts_b = [
-                self.tokenizer.apply_chat_template(
-                    [{"role": "user", "content": p}],
-                    tokenize=True,
-                    add_generation_prompt=True,
-                )
-                for p in prompts_b
-            ]
-
-            # Generate once
-            batch_gen = BatchGenerator(
-                self.model,
-                stop_tokens=self.tokenizer.eos_token_ids,
-                max_tokens=10,
-                prefill_batch_size=4,
-                prefill_step_size=8,
-                completion_batch_size=2,
-            )
-            uids = batch_gen.insert(prompts_a)
-            caches = {uid: None for uid in uids}
-            while responses := batch_gen.next_generated():
-                for r in responses:
-                    if r.finish_reason is not None:
-                        caches[r.uid] = r.prompt_cache
-            caches = [caches[uid] for uid in uids]
-
-            # Generate the 2nd time
-            uids = batch_gen.insert(prompts_b, caches=caches)
-            batch_responses = {uid: [] for uid in uids}
-            while responses := batch_gen.next_generated():
-                for r in responses:
-                    batch_responses[r.uid].append(r.logprobs)
-
-            for e, uid in enumerate(uids):
-                for i, response in enumerate(
-                    stream_generate(
-                        self.model,
-                        self.tokenizer,
-                        prompts_b[e],
-                        max_tokens=10,
-                        prompt_cache=caches[e],
-                    )
-                ):
-                    batch_logprobs = batch_responses[uid][i]
-                    logprobs = response.logprobs
-                    self.assertTrue(
-                        mx.allclose(batch_logprobs, logprobs, rtol=1e-4, atol=1e-4)
-                    )
-
-    def _continued_generation_test_helper(self, model):
-        def rand_prompt(n):
-            return [random.randint(0, 1000) for _ in range(n)]
-
-        # Make the prompts
-        prompts_a = [
-            rand_prompt(5),
-            rand_prompt(3),
-            rand_prompt(8),
-            rand_prompt(1),
-        ]
-        prompts_b = [
-            rand_prompt(2),
-            rand_prompt(7),
-            rand_prompt(4),
-            rand_prompt(6),
-        ]
-
-        # Generate once
-        batch_gen = BatchGenerator(
-            model,
-            stop_tokens={},
-            max_tokens=10,
-            prefill_batch_size=4,
-            prefill_step_size=32,
-            completion_batch_size=2,
-        )
-
-        uids = batch_gen.insert(prompts_a)
-        caches = {uid: None for uid in uids}
-        while responses := batch_gen.next_generated():
-            for r in responses:
-                if r.finish_reason is not None:
-                    caches[r.uid] = r.prompt_cache
-
-        caches = [caches[uid] for uid in uids]
-
-        # Generate the 2nd time
-        uids = batch_gen.insert(prompts_b, caches=caches)
-        batch_responses = {uid: [] for uid in uids}
-        while responses := batch_gen.next_generated():
-            for r in responses:
-                batch_responses[r.uid].append(r.logprobs)
-
-        for e, uid in enumerate(uids):
-            for i, (_, logprobs) in enumerate(
-                generate_step(
-                    mx.array(prompts_b[e]),
-                    model,
-                    max_tokens=10,
-                    prompt_cache=caches[e],
-                )
-            ):
-                batch_logprobs = batch_responses[uid][i]
-                self.assertTrue(
-                    mx.allclose(batch_logprobs, logprobs, rtol=1e-4, atol=1e-4)
-                )
-
-    def test_batch_continued_generation_ssm(self):
-        from mlx_lm.models import mamba2
-
-        random.seed(0)
-        mx.random.seed(4)
-
-        # Make a small SSM model
-        args = mamba2.ModelArgs(
-            model_type="mamba2",
-            num_heads=8,
-            head_dim=16,
-            vocab_size=1000,
-            hidden_size=128,
-            intermediate_size=128,
-            state_size=32,
-            num_hidden_layers=4,
-            layer_norm_epsilon=1e-4,
-            conv_kernel=3,
-            n_groups=4,
-            use_bias=False,
-            use_conv_bias=False,
-            tie_word_embeddings=True,
-            time_step_limit=(0.01, 10),
-            time_step_rank="auto",
-        )
-        model = mamba2.Model(args)
-        self._continued_generation_test_helper(model)
-
-    def test_batch_continued_generation_gated_delta(self):
-        from mlx_lm.models import qwen3_next
-
-        random.seed(0)
-        mx.random.seed(4)
-        args = qwen3_next.ModelArgs(
-            model_type="qwen3_next",
-            hidden_size=128,
-            num_hidden_layers=4,
-            intermediate_size=128,
-            num_attention_heads=8,
-            num_key_value_heads=4,
-            vocab_size=1000,
-            linear_num_value_heads=4,
-            linear_num_key_heads=4,
-            linear_key_head_dim=32,
-            linear_value_head_dim=32,
-            linear_conv_kernel_dim=3,
-            num_experts=4,
-            num_experts_per_tok=2,
-            decoder_sparse_step=1,
-            shared_expert_intermediate_size=128,
-            mlp_only_layers=[0],
-            moe_intermediate_size=128,
-            rms_norm_eps=1e-5,
-            head_dim=64,
-            rope_theta=1000.0,
-            partial_rotary_factor=0.5,
-            max_position_embeddings=1000,
-        )
-        model = qwen3_next.Model(args)
-        self._continued_generation_test_helper(model)
-
-    def test_extend_cache_with_empty(self):
-        from mlx_lm.generate import _extend_cache
-        from mlx_lm.models.cache import make_prompt_cache
-
-        cache_a = make_prompt_cache(self.model)
-
-        prompt = mx.array([[1, 2, 3]])
-        self.model(prompt, cache=cache_a)
-        mx.eval([c.state for c in cache_a])
-
-        result = _extend_cache(cache_a, [])
-        self.assertEqual(len(result), len(cache_a))
-        for c in result:
-            self.assertGreater(c.offset, 0)
-
-        result = _extend_cache([], cache_a)
-        self.assertEqual(len(result), len(cache_a))
-        for c in result:
-            self.assertGreater(c.offset, 0)
-
-    def test_remove_prompt_batch_updates_currently_processing(self):
-        prompt_a = self.tokenizer.encode("Write a long story about a cat")
-        prompt_b = self.tokenizer.encode("Write a long story about a dog")
-
-        gen = BatchGenerator(
-            self.model,
-            max_tokens=5,
-            prefill_batch_size=2,
-            prefill_step_size=4,
-            completion_batch_size=4,
-        )
-        uid_a, uid_b = gen.insert([prompt_a, prompt_b])
-
-        gen.next()
-
-        found = gen._find_uids([uid_a, uid_b])
-        for uid in [uid_a, uid_b]:
-            self.assertIn(uid, found)
-            self.assertEqual(found[uid][0], 1)
-
-        gen.remove([uid_a])
-
-        self.assertEqual(len(gen._currently_processing), len(gen._prompt_batch))
-
-        found = gen._find_uids([uid_b])
-        self.assertIn(uid_b, found)
-
-        while responses := gen.next_generated():
-            if all(r.finish_reason is not None for r in responses):
-                break
-
-    def test_batch_max_kv_size_creates_rotating_cache(self):
-        max_kv_size = 256
-        gen = BatchGenerator(
-            self.model,
-            max_tokens=1,
-            max_kv_size=max_kv_size,
-        )
-
-        prompt = self.tokenizer.encode("Write a long story about a cat")
-        gen.insert([prompt])
-
-        for r in gen.next_generated():
-            if r.finish_reason is not None:
-                for cache in r.prompt_cache:
-                    self.assertIsInstance(cache, RotatingKVCache)
-                    self.assertEqual(cache.max_size, max_kv_size)
-
-    def test_batch_max_kv_size_limits_cache_growth(self):
-        max_kv_size = 5
-        gen = BatchGenerator(
-            self.model,
-            max_tokens=10,
-            max_kv_size=max_kv_size,
-            prefill_batch_size=1,
-            prefill_step_size=128,
-            completion_batch_size=1,
-        )
-
-        prompt = self.tokenizer.encode("Write a long story about a cat")
-        gen.insert([prompt])
-
-        for r in gen.next_generated():
-            if r.finish_reason is not None:
-                for cache in r.prompt_cache:
-                    self.assertLessEqual(cache.keys.shape[2], max_kv_size)
-
-    def test_batch_max_kv_size_none_creates_regular_cache(self):
-        gen = BatchGenerator(
-            self.model,
-            max_tokens=1,
-            max_kv_size=None,
-        )
-
-        prompt = self.tokenizer.encode("Write a long story about a cat")
-        gen.insert([prompt])
-
-        for r in gen.next_generated():
-            if r.finish_reason is not None:
-                for cache in r.prompt_cache:
-                    self.assertIsInstance(cache, KVCache)
+        self.assertEqual(first.token_ids, second.token_ids)
+        self.assertLess(second.stats.prompt_tokens, first.stats.prompt_tokens)
 
     def test_batch_generate_return_logprobs(self):
         """Test that batch_generate returns per-token logprobs when requested."""
@@ -1123,24 +632,6 @@ class TestGenerate(unittest.TestCase):
         self.assertIsNotNone(next(gen).token)
         gen.close()
 
-    def test_insert_validates_atomically(self):
-        gen = BatchGenerator(self.model, max_tokens=2)
-        prompt = self.tokenizer.encode("hello")
-
-        # A short option list must raise, not drop the third prompt.
-        with self.assertRaises(ValueError) as ctx:
-            gen.insert([prompt, prompt, prompt], max_tokens=[2, 2])
-        self.assertIn("max_tokens", str(ctx.exception))
-
-        with self.assertRaises(ValueError):
-            gen.insert([prompt, prompt], max_tokens=[2, 0])
-        with self.assertRaises(ValueError):
-            gen.insert([[]])
-
-        # Nothing was enqueued and the uid counter did not advance.
-        self.assertEqual(len(gen._unprocessed_sequences), 0)
-        self.assertEqual(gen.insert([prompt]), [0])
-
     def test_build_trie_ignores_empty_sequences(self):
         matcher = StopSequences([[], [7]]).matcher()
 
@@ -1167,60 +658,18 @@ class TestGenerate(unittest.TestCase):
         self.assertFalse(matcher.advance(1))
         self.assertTrue(matcher.advance(2))
 
-    def test_batch_mixes_sequences_with_and_without_processors(self):
-        gen = BatchGenerator(self.model, max_tokens=3)
-        prompt = self.tokenizer.encode("hello")
+    def test_batch_generate_stats(self):
+        empty = batch_generate(self.model, self.tokenizer, [], max_tokens=2)
+        self.assertEqual(empty.texts, [])
+        self.assertEqual(empty.stats.prompt_tps, 0.0)
+        self.assertEqual(empty.stats.generation_tps, 0.0)
+        self.assertEqual(empty.stats.decode_tps, 0.0)
 
-        uid_plain, uid_biased = gen.insert(
-            [prompt, prompt],
-            logits_processors=[None, make_logits_processors({0: 2000.0})],
-        )
-
-        tokens = {uid_plain: [], uid_biased: []}
-        while responses := gen.next_generated():
-            for r in responses:
-                tokens[r.uid].append(r.token)
-
-        self.assertEqual(len(tokens[uid_plain]), 3)
-        self.assertEqual(tokens[uid_biased], [0, 0, 0])
-
-    def test_batch_stats_empty_window(self):
-        gen = BatchGenerator(self.model)
-        with gen.stats() as stats:
-            pass
-
-        self.assertEqual(stats.prompt_tps, 0.0)
-        self.assertEqual(stats.generation_tps, 0.0)
-        self.assertEqual(stats.decode_tps, 0.0)
-
-    def test_batch_stats_windows_nest(self):
-        gen = BatchGenerator(self.model, max_tokens=2)
-        prompt = self.tokenizer.encode("hello world")
-
-        with gen.stats() as outer:
-            gen.insert([prompt])
-            while gen.next_generated():
-                pass
-
-            with gen.stats() as inner:
-                gen.insert([prompt])
-                while gen.next_generated():
-                    pass
-
-        self.assertGreater(inner.generation_tokens, 0)
-        self.assertEqual(outer.generation_tokens, 2 * inner.generation_tokens)
-        self.assertGreater(inner.prompt_tokens, 0)
-        self.assertEqual(outer.prompt_tokens, 2 * inner.prompt_tokens)
-        self.assertGreaterEqual(outer.wall_time, inner.wall_time)
-
-    def test_batch_stats_time_partitions(self):
-        gen = BatchGenerator(self.model, max_tokens=3)
-
-        with gen.stats() as stats:
-            gen.insert([self.tokenizer.encode("hello world")])
-            while gen.next_generated():
-                pass
-
+        prompts = self._chat_prompts()[:1]
+        response = batch_generate(self.model, self.tokenizer, prompts, max_tokens=4)
+        stats = response.stats
+        self.assertEqual(stats.prompt_tokens, len(prompts[0]))
+        self.assertEqual(stats.generation_tokens, 4)
         self.assertGreater(stats.prompt_time, 0.0)
         self.assertGreater(stats.decode_time, 0.0)
         self.assertGreaterEqual(stats.overhead_time, 0.0)

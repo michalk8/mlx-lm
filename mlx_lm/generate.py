@@ -2,13 +2,11 @@
 
 import argparse
 import contextlib
-import copy
-import functools
 import json
 import sys
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import (
     Any,
     Callable,
@@ -30,18 +28,12 @@ from transformers import PreTrainedTokenizer
 
 from .cache import (
     ModelCache,
-    ModelCacheHandle,
     load_sequence,
     make_token_storage,
     read_metadata,
 )
-from .generate_utils import BatchCounters, BatchCountersSnapshot, BatchStats
-from .models.cache import (
-    TokenBuffer,
-    can_trim_prompt_cache,
-    make_prompt_cache,
-    trim_prompt_cache,
-)
+from .generate_utils import BatchStats
+from .generator import Generator as SequenceGenerator
 from .processors import load_processor
 from .sample_utils import LogitsProcessor, Sampler, greedy_sampler, make_sampler
 from .tokenizer_utils import TokenizerWrapper
@@ -320,15 +312,6 @@ class GenerationResponse:
     finish_reason: Optional[str] = None
 
 
-def maybe_quantize_kv_cache(prompt_cache, quantized_kv_start, kv_group_size, kv_bits):
-    # A ModelCache converts itself, as its storages' encoding policy says.
-    if kv_bits is None or isinstance(prompt_cache, ModelCache):
-        return
-    for e, c in enumerate(prompt_cache):
-        if hasattr(c, "to_quantized") and c.offset >= quantized_kv_start:
-            prompt_cache[e] = c.to_quantized(group_size=kv_group_size, bits=kv_bits)
-
-
 def _continue_one_sequence(prompt_cache: ModelCache) -> None:
     """Allocate the sequence generation continues, unless the cache holds it."""
     if prompt_cache.num_sequences == 0:
@@ -347,33 +330,6 @@ def _reserved_new_tokens(max_tokens: int) -> int:
     return min(max_tokens, _RESERVED_NEW_TOKENS)
 
 
-def _cache_for_forward(
-    prompt_cache: ModelCache | list[Any], num_tokens: int
-) -> ModelCacheHandle | list[Any]:
-    """What the model gets as ``cache=`` for a forward of ``num_tokens`` tokens:
-    the handles of a ModelCache, or the legacy caches themselves."""
-    if isinstance(prompt_cache, ModelCache):
-        return prompt_cache.allocate_tokens(num_tokens=num_tokens)
-    return prompt_cache
-
-
-def _cache_state(
-    prompt_cache: ModelCache | list[Any],
-) -> tuple[mx.array, ...] | list[Any]:
-    """The arrays to evaluate after a prefill chunk."""
-    if isinstance(prompt_cache, ModelCache):
-        return prompt_cache.state
-    return [c.state for c in prompt_cache]
-
-
-def _rollback(prompt_cache: ModelCache | list[Any], num_tokens: int) -> None:
-    """Drop the last ``num_tokens`` tokens of the cache's one sequence."""
-    if isinstance(prompt_cache, ModelCache):
-        prompt_cache.rollback((num_tokens,))
-    else:
-        trim_prompt_cache(prompt_cache, num_tokens)
-
-
 def generate_step(
     prompt: mx.array,
     model: nn.Module,
@@ -383,7 +339,7 @@ def generate_step(
     sampler: Optional[Sampler] = None,
     logits_processors: Optional[List[LogitsProcessor]] = None,
     max_kv_size: Optional[int] = None,
-    prompt_cache: ModelCache | list[Any] | None = None,
+    prompt_cache: ModelCache | None = None,
     prefill_step_size: int = 2048,
     kv_bits: Optional[int] = None,
     kv_group_size: int = 64,
@@ -406,11 +362,10 @@ def generate_step(
           logits. Default: ``None``.
         max_kv_size (int, optional): Maximum size of the key-value cache. Old
           entries (except the first 4 tokens) will be overwritten.
-        prompt_cache (ModelCache or List[Any], optional): A pre-computed prompt
-          cache, updated in place: a ``ModelCache`` holding no sequence or the
-          one to continue, or a list of legacy caches. Default: a new cache
-          with ``max_kv_size`` and ``kv_bits``; a given ``ModelCache`` has them
-          from the token storage it was made with.
+        prompt_cache (ModelCache, optional): A pre-computed prompt cache,
+          updated in place, holding no sequence or the one to continue.
+          Default: a new cache with ``max_kv_size`` and ``kv_bits``; a given
+          ``ModelCache`` has them from the token storage it was made with.
         prefill_step_size (int): Step size for processing the prompt.
         kv_bits (int, optional): Number of bits to use for KV cache quantization.
           None implies no cache quantization. Default: ``None``.
@@ -451,30 +406,21 @@ def generate_step(
                 quantize_from=quantized_kv_start,
             )
             prompt_cache = model.create_cache(token_storage=token_storage)
-        elif isinstance(prompt_cache, ModelCache):
-            if kv_bits is not None or max_kv_size is not None:
-                raise ValueError(
-                    "A given ModelCache has its size cap and encoding from the "
-                    "token storage it was made with: give max_kv_size and kv_bits "
-                    "to that instead."
-                )
-        if isinstance(prompt_cache, ModelCache):
-            _continue_one_sequence(prompt_cache)
-            num_prompt = (
-                len(input_embeddings) if input_embeddings is not None else len(prompt)
+        elif kv_bits is not None or max_kv_size is not None:
+            raise ValueError(
+                "A given ModelCache has its size cap and encoding from the "
+                "token storage it was made with: give max_kv_size and kv_bits "
+                "to that instead."
             )
-            # Room for the prompt and the first new tokens.
-            num_new = _reserved_new_tokens(max_tokens)
-            prompt_cache.reserve(prompt_cache.lengths[0] + num_prompt + num_new)
+        _continue_one_sequence(prompt_cache)
+        num_prompt = (
+            len(input_embeddings) if input_embeddings is not None else len(prompt)
+        )
+        # Room for the prompt and the first new tokens.
+        num_new = _reserved_new_tokens(max_tokens)
+        prompt_cache.reserve(prompt_cache.lengths[0] + num_prompt + num_new)
 
     prompt_progress_callback = prompt_progress_callback or (lambda *_: None)
-
-    quantize_cache_fn = functools.partial(
-        maybe_quantize_kv_cache,
-        quantized_kv_start=quantized_kv_start,
-        kv_group_size=kv_group_size,
-        kv_bits=kv_bits,
-    )
 
     sampler = sampler or greedy_sampler
 
@@ -482,7 +428,7 @@ def generate_step(
         num_tokens = input_tokens.shape[1]
         if input_embeddings is not None:
             num_tokens = input_embeddings.shape[1]
-        cache = _cache_for_forward(prompt_cache, num_tokens)
+        cache = prompt_cache.allocate_tokens(num_tokens=num_tokens)
         if input_embeddings is not None:
             return model(input_tokens, cache=cache, input_embeddings=input_embeddings)
         else:
@@ -510,8 +456,6 @@ def generate_step(
                 for processor in logits_processors:
                     logits = processor(tokens, logits)
 
-            quantize_cache_fn(prompt_cache)
-
             logprobs = logits - mx.logsumexp(logits, keepdims=True)
             sampled = sampler(logprobs)
             return sampled, logprobs.squeeze(0)
@@ -534,8 +478,7 @@ def generate_step(
                     else None
                 ),
             )
-            quantize_cache_fn(prompt_cache)
-            mx.eval(_cache_state(prompt_cache))
+            mx.eval(prompt_cache.state)
             if logits_processors and len(processed) > 0:
                 tokens = (
                     mx.concat([tokens, processed]) if tokens is not None else processed
@@ -580,7 +523,7 @@ def speculative_generate_step(
     max_tokens: int = 256,
     sampler: Optional[Sampler] = None,
     logits_processors: Optional[List[LogitsProcessor]] = None,
-    prompt_cache: ModelCache | list[Any] | None = None,
+    prompt_cache: ModelCache | None = None,
     draft_cache: ModelCache | None = None,
     prefill_step_size: int = 512,
     kv_bits: Optional[int] = None,
@@ -603,14 +546,12 @@ def speculative_generate_step(
         logits_processors (List[LogitsProcessor], optional):
           A list of functions that take tokens and logits and return the processed
           logits. Default: ``None``.
-        prompt_cache (ModelCache or List[Any], optional): The model's cache, as for
-          :func:`generate_step`, able to roll back ``num_draft_tokens``; or a
-          list of trimmable legacy caches for both models. Default: a new
-          ``ModelCache`` with ``kv_bits``.
+        prompt_cache (ModelCache, optional): The model's cache, as for
+          :func:`generate_step`, able to roll back ``num_draft_tokens``.
+          Default: a new ``ModelCache`` with ``kv_bits``.
         draft_cache (ModelCache, optional): The draft model's cache, able to
           roll back ``num_draft_tokens - 1`` and holding as many tokens as
-          ``prompt_cache``. Default: a new one, when ``prompt_cache`` is a
-          ``ModelCache``.
+          ``prompt_cache``. Default: a new ``ModelCache`` with ``kv_bits``.
         prefill_step_size (int): Step size for processing the prompt.
         kv_bits (int, optional): Number of bits to use for KV cache quantization,
           in the caches made here. None implies no cache quantization.
@@ -627,9 +568,7 @@ def speculative_generate_step(
     y = prompt.astype(mx.uint32)
     prev_tokens = y[:-1] if logits_processors else None
 
-    if kv_bits is not None and (
-        isinstance(prompt_cache, ModelCache) or draft_cache is not None
-    ):
+    if kv_bits is not None and (prompt_cache is not None or draft_cache is not None):
         raise ValueError(
             "A given ModelCache has its encoding from the token storage it "
             "was made with: give kv_bits to that instead."
@@ -647,56 +586,35 @@ def speculative_generate_step(
     draft_storage = make_token_storage(max_rollback=draft_rollback, **storage_options)
     # A first forward that reads arrays made on another stream is slower.
     with mx.stream(stream):
-        if prompt_cache is None:
-            prompt_cache = model.create_cache(token_storage=token_storage)
-        if isinstance(prompt_cache, ModelCache):
-            model_cache = prompt_cache
-            if draft_cache is None:
-                draft_cache = draft_model.create_cache(token_storage=draft_storage)
-            for cache in (model_cache, draft_cache):
-                _continue_one_sequence(cache)
-            if model_cache.lengths != draft_cache.lengths:
-                raise ValueError(
-                    f"The prompt_cache holds {model_cache.lengths[0]} tokens and the "
-                    f"draft_cache {draft_cache.lengths[0]}: speculative decoding "
-                    "needs both to hold the same tokens."
-                )
-
-            needs = ((model_cache, model_rollback), (draft_cache, draft_rollback))
-            # Room for the prompt, the first new tokens and the drafts past them.
-            num_new = len(prompt) + _reserved_new_tokens(max_tokens) + num_draft_tokens
-            for cache, needed in needs:
-                limit = cache.max_rollback
-                if limit is not None and limit < needed:
-                    raise ValueError(
-                        f"Speculative decoding rolls back up to {needed} tokens, "
-                        f"but the cache rolls back at most {limit}."
-                    )
-                cache.reserve(cache.lengths[0] + num_new)
-        elif draft_cache is not None:
+        model_cache = (
+            model.create_cache(token_storage=token_storage)
+            if prompt_cache is None
+            else prompt_cache
+        )
+        if draft_cache is None:
+            draft_cache = draft_model.create_cache(token_storage=draft_storage)
+        for cache in (model_cache, draft_cache):
+            _continue_one_sequence(cache)
+        if model_cache.lengths != draft_cache.lengths:
             raise ValueError(
-                "A draft_cache goes with a ModelCache for the model: a list of "
-                "legacy caches holds both models' caches."
+                f"The prompt_cache holds {model_cache.lengths[0]} tokens and the "
+                f"draft_cache {draft_cache.lengths[0]}: speculative decoding "
+                "needs both to hold the same tokens."
             )
-        else:
-            model_cache = prompt_cache[: len(model.layers)]
-            draft_cache = prompt_cache[len(model.layers) :]
 
-            if not can_trim_prompt_cache(model_cache):
-                types = {type(c).__name__ for c in model_cache if not c.is_trimmable()}
+        needs = ((model_cache, model_rollback), (draft_cache, draft_rollback))
+        # Room for the prompt, the first new tokens and the drafts past them.
+        num_new = len(prompt) + _reserved_new_tokens(max_tokens) + num_draft_tokens
+        for cache, needed in needs:
+            limit = cache.max_rollback
+            if limit is not None and limit < needed:
                 raise ValueError(
-                    f"Speculative decoding requires a trimmable prompt cache "
-                    f"(got {types})."
+                    f"Speculative decoding rolls back up to {needed} tokens, "
+                    f"but the cache rolls back at most {limit}."
                 )
+            cache.reserve(cache.lengths[0] + num_new)
 
     sampler = sampler or greedy_sampler
-
-    quantize_cache_fn = functools.partial(
-        maybe_quantize_kv_cache,
-        quantized_kv_start=quantized_kv_start,
-        kv_group_size=kv_group_size,
-        kv_bits=kv_bits,
-    )
 
     def _process_and_sample(tokens, logits):
         if logits_processors:
@@ -708,10 +626,9 @@ def speculative_generate_step(
         return y, logprobs
 
     def _step(model, cache, y, n_predict=1):
-        logits = model(y[None], cache=_cache_for_forward(cache, y.size))
+        logits = model(y[None], cache=cache.allocate_tokens(num_tokens=y.size))
         logits = logits[:, -n_predict:, :]
 
-        quantize_cache_fn(cache)
         if logits_processors:
             nonlocal prev_tokens
             out_y, out_logprobs = [], []
@@ -731,16 +648,18 @@ def speculative_generate_step(
     def _prefill(model, cache, y):
         while y.size > 1:
             n_to_process = min(prefill_step_size, y.size - 1)
-            model(y[:n_to_process][None], cache=_cache_for_forward(cache, n_to_process))
-            quantize_cache_fn(cache)
-            mx.eval(_cache_state(cache))
+            model(
+                y[:n_to_process][None],
+                cache=cache.allocate_tokens(num_tokens=n_to_process),
+            )
+            mx.eval(cache.state)
             y = y[n_to_process:]
             mx.clear_cache()
         return y
 
     def _rewind_cache(num_draft, num_accept):
-        _rollback(model_cache, num_draft - num_accept)
-        _rollback(draft_cache, max(num_draft - num_accept - 1, 0))
+        model_cache.rollback((num_draft - num_accept,))
+        draft_cache.rollback((max(num_draft - num_accept - 1, 0),))
 
     def _draft_generate(y, num_draft):
         if num_draft == 0:
@@ -960,52 +879,6 @@ def generate(
         )
         print(f"Peak memory: {response.peak_memory:.3f} GB")
     return text
-
-
-def _right_pad_prompts(prompts, max_length=None):
-    if max_length is None:
-        max_length = max(len(p) for p in prompts)
-    return mx.array([p + [0] * (max_length - len(p)) for p in prompts])
-
-
-def _merge_caches(caches):
-    batch_cache = []
-
-    if not caches:
-        return batch_cache
-
-    for i in range(len(caches[0])):
-        if hasattr(caches[0][i], "merge"):
-            batch_cache.append(caches[0][i].merge([c[i] for c in caches]))
-        else:
-            raise ValueError(
-                f"{type(caches[0][i])} does not yet support batching with history"
-            )
-    return batch_cache
-
-
-def _extend_cache(cache_a, cache_b):
-    if not cache_a:
-        return cache_b
-    if not cache_b:
-        return cache_a
-    for ca, cb in zip(cache_a, cache_b):
-        ca.extend(cb)
-    return cache_a
-
-
-def _normalize_samplers(samplers, *, n, fallback):
-    """One concrete sampler per sequence."""
-    if not samplers:
-        return [fallback] * n
-    return [fallback if s is None else s for s in samplers]
-
-
-def _normalize_logits_processors(logits_processors, *, n):
-    """One concrete tuple of processors per sequence."""
-    if not logits_processors:
-        return [() for _ in range(n)]
-    return [tuple(lp) if lp else () for lp in logits_processors]
 
 
 def _build_trie(sequences: Sequence[Any]) -> dict:
@@ -1298,840 +1171,14 @@ class TextStateMachine:
         return cls(transitions)
 
 
-class PromptProcessingBatch:
-    """
-    A batch processor for prompt tokens with support for incremental processing.
-
-    This class handles batched prompt processing, managing KV caches and preparing
-    tokens for generation. It supports extending, filtering, and splitting batches.
-    """
-
-    @dataclass
-    class Response:
-        uid: int
-        progress: tuple
-        end_of_segment: bool
-        end_of_prompt: bool
-
-    def __init__(
-        self,
-        model: nn.Module,
-        uids: List[int],
-        caches: List[List[Any]],
-        tokens: Optional[List[List[int]]] = None,
-        prefill_step_size: int = 2048,
-        samplers: Optional[List[Sampler]] = None,
-        fallback_sampler: Optional[Sampler] = None,
-        logits_processors: Optional[List[List[LogitsProcessor]]] = None,
-        stop_sequences: Optional[List[StopSequences]] = None,
-        max_tokens: Optional[List[int]] = None,
-    ):
-        self.model = model
-        self.uids = uids
-        self.prompt_cache = _merge_caches(caches)
-        self.tokens = tokens if tokens is not None else [[] for _ in uids]
-
-        self.prefill_step_size = prefill_step_size
-        self.samplers = samplers if samplers is not None else []
-        self.fallback_sampler = fallback_sampler or greedy_sampler
-        self.logits_processors = (
-            logits_processors if logits_processors is not None else []
-        )
-        self.stop_sequences = (
-            stop_sequences
-            if stop_sequences is not None
-            else [StopSequences()] * len(uids)
-        )
-        self.max_tokens = (
-            max_tokens
-            if max_tokens is not None
-            else [DEFAULT_MAX_TOKENS] * len(self.uids)
-        )
-
-    def __len__(self):
-        return len(self.uids)
-
-    def extract_cache(self, idx: int) -> List[Any]:
-        return [c.extract(idx) for c in self.prompt_cache]
-
-    def extend(self, batch):
-        self.uids.extend(batch.uids)
-        self.prompt_cache = _extend_cache(self.prompt_cache, batch.prompt_cache)
-        self.tokens.extend(batch.tokens)
-        self.samplers.extend(batch.samplers)
-        self.logits_processors.extend(batch.logits_processors)
-        self.max_tokens.extend(batch.max_tokens)
-        self.stop_sequences.extend(batch.stop_sequences)
-
-    def _copy(self):
-        new_batch = self.__class__.__new__(self.__class__)
-        new_batch.model = self.model
-        new_batch.uids = list(self.uids)
-        new_batch.prompt_cache = copy.deepcopy(self.prompt_cache)
-        new_batch.tokens = list(self.tokens)
-        new_batch.prefill_step_size = self.prefill_step_size
-        new_batch.samplers = list(self.samplers)
-        new_batch.fallback_sampler = self.fallback_sampler
-        new_batch.logits_processors = list(self.logits_processors)
-        new_batch.stop_sequences = list(self.stop_sequences)
-        new_batch.max_tokens = list(self.max_tokens)
-        return new_batch
-
-    def split(self, indices: List[int]):
-        indices = sorted(indices)
-        indices_left = sorted(set(range(len(self.uids))) - set(indices))
-        new_batch = self._copy()
-        self.filter(indices_left)
-        new_batch.filter(indices)
-
-        return new_batch
-
-    def filter(self, keep: List[int]):
-        self.uids = [self.uids[idx] for idx in keep]
-        if not keep:
-            self.prompt_cache.clear()
-        else:
-            for c in self.prompt_cache:
-                c.filter(keep)
-        self.tokens = [self.tokens[idx] for idx in keep]
-        self.samplers = [self.samplers[idx] for idx in keep]
-        self.logits_processors = [self.logits_processors[idx] for idx in keep]
-        self.max_tokens = [self.max_tokens[idx] for idx in keep]
-        self.stop_sequences = [self.stop_sequences[idx] for idx in keep]
-
-    def prompt(self, tokens: List[List[int]]):
-        """
-        Process prompt tokens through the model.
-
-        Args:
-            tokens: List of token sequences to process.
-        """
-        if len(self.uids) != len(tokens):
-            raise ValueError("The batch length doesn't match the number of inputs")
-
-        if not tokens:
-            return
-
-        # Add the tokens to the self.tokens so they represent the tokens
-        # contained in the KV Cache.
-        for sti, ti in zip(self.tokens, tokens):
-            sti += ti
-
-        # Calculate if we need to pad
-        lengths = [len(p) for p in tokens]
-        max_length = max(lengths)
-        padding = [max_length - l for l in lengths]
-        max_padding = max(padding)
-
-        # Prepare the caches and inputs. Right pad if needed otherwise just
-        # cast to array.
-        if max_padding > 0:
-            tokens = _right_pad_prompts(tokens, max_length=max_length)
-            for c in self.prompt_cache:
-                c.prepare(lengths=lengths, right_padding=padding)
-        else:
-            tokens = mx.array(tokens)
-
-        # Actual prompt processing loop
-        while tokens.shape[1] > 0:
-            n_to_process = min(self.prefill_step_size, tokens.shape[1])
-            self.model(tokens[:, :n_to_process], cache=self.prompt_cache)
-            mx.eval([c.state for c in self.prompt_cache])
-            mx.clear_cache()
-            tokens = tokens[:, n_to_process:]
-
-        # Finalize the cache if there was any padding
-        if max_padding > 0:
-            for c in self.prompt_cache:
-                c.finalize()
-            mx.eval([c.state for c in self.prompt_cache])
-            mx.clear_cache()
-
-    def generate(self, tokens: List[List[int]]):
-        """
-        Transition from prompt processing to generation.
-
-        Args:
-            tokens: Final tokens for each sequence to start generation.
-
-        Returns:
-            A GenerationBatch ready for token generation.
-        """
-        if any(len(t) > 1 for t in tokens):
-            self.prompt([t[:-1] for t in tokens])
-        last_token = mx.array([t[-1] for t in tokens])
-
-        generation = GenerationBatch(
-            self.model,
-            self.uids,
-            last_token,
-            self.prompt_cache,
-            self.tokens,
-            self.samplers,
-            self.fallback_sampler,
-            self.logits_processors,
-            self.stop_sequences,
-            self.max_tokens,
-        )
-
-        self.uids = []
-        self.prompt_cache = []
-        self.tokens = []
-        self.samplers = []
-        self.logits_processors = []
-        self.max_tokens = []
-
-        return generation
-
-    @classmethod
-    def empty(
-        cls,
-        model: nn.Module,
-        fallback_sampler: Sampler,
-        prefill_step_size: int = 2048,
-    ):
-        return cls(
-            model=model,
-            fallback_sampler=fallback_sampler,
-            prefill_step_size=prefill_step_size,
-            uids=[],
-            caches=[],
-            tokens=[],
-            samplers=[],
-            logits_processors=[],
-            max_tokens=[],
-            stop_sequences=[],
-        )
-
-
-class GenerationBatch:
-    """
-    A batched token generator that manages multiple sequences in parallel.
-
-    This class handles the generation phase after prompt processing, managing
-    KV caches, sampling, and stop sequence detection for multiple sequences.
-    """
-
-    @dataclass
-    class Response:
-        uid: int
-        token: int
-        logprobs: mx.array
-        finish_reason: Optional[str]
-        prompt_cache: Optional[List[Any]]
-        all_tokens: Optional[List[int]]
-
-    def __init__(
-        self,
-        model: nn.Module,
-        uids: List[int],
-        inputs: mx.array,
-        prompt_cache: List[Any],
-        tokens: List[List[int]],
-        samplers: Optional[List[Sampler]],
-        fallback_sampler: Sampler,
-        logits_processors: Optional[List[List[LogitsProcessor]]],
-        stop_sequences: List[StopSequences],
-        max_tokens: List[int],
-    ):
-        self.model = model
-        self.uids = uids
-        self.prompt_cache = prompt_cache
-        self.tokens = tokens
-
-        self.samplers = samplers
-        self.fallback_sampler = fallback_sampler
-        self.logits_processors = logits_processors
-        self.stop_sequences = stop_sequences
-        self.max_tokens = max_tokens
-
-        if self.samplers and len(self.samplers) != len(self.uids):
-            raise ValueError("Insufficient number of samplers provided")
-        if self.logits_processors and len(self.logits_processors) != len(self.uids):
-            raise ValueError("Insufficient number of logits_processors provided")
-
-        self._current_tokens = None
-        self._current_logprobs = []
-        self._next_tokens = inputs
-        self._next_logprobs = []
-        self._token_context = [TokenBuffer(t) for t in tokens]
-        self._num_tokens = [0] * len(self.uids)
-        self._matchers = [ss.matcher() for ss in stop_sequences]
-
-        if self.uids:
-            self._step()
-
-    def __len__(self):
-        return len(self.uids)
-
-    def extend(self, batch):
-        """Extend this batch with another generation batch."""
-        self.uids.extend(batch.uids)
-        self.prompt_cache = _extend_cache(self.prompt_cache, batch.prompt_cache)
-        self.tokens.extend(batch.tokens)
-        self.samplers.extend(batch.samplers)
-        self.logits_processors.extend(batch.logits_processors)
-        self.max_tokens.extend(batch.max_tokens)
-        self.stop_sequences.extend(batch.stop_sequences)
-        if self._current_tokens is None:
-            self._current_tokens = batch._current_tokens
-            self._current_logprobs = batch._current_logprobs
-        elif batch._current_tokens is not None:
-            self._current_tokens = mx.concatenate(
-                [self._current_tokens, batch._current_tokens]
-            )
-            self._current_logprobs.extend(batch._current_logprobs)
-        if self._next_tokens is None:
-            self._next_tokens = batch._next_tokens
-            self._next_logprobs = batch._next_logprobs
-        elif batch._next_tokens is not None:
-            self._next_tokens = mx.concatenate([self._next_tokens, batch._next_tokens])
-            self._next_logprobs.extend(batch._next_logprobs)
-        self._token_context.extend(batch._token_context)
-        self._num_tokens.extend(batch._num_tokens)
-        self._matchers.extend(batch._matchers)
-
-    def _step(self) -> Tuple[List[int], List[mx.array]]:
-        """
-        Perform a single generation step.
-
-        Returns:
-            Tuple of token list and logprobs list.
-        """
-        self._current_tokens = self._next_tokens
-        self._current_logprobs = self._next_logprobs
-        inputs = self._current_tokens
-
-        # Forward pass
-        logits = self.model(inputs[:, None], cache=self.prompt_cache)
-        logits = logits[:, -1, :]
-
-        # Logits processors
-        token_context = []
-        if any(self.logits_processors):
-            processed_logits = []
-            for e in range(len(self.uids)):
-                sample_logits = logits[e : e + 1]
-                # Only sequences with processors need a context.
-                processors = self.logits_processors[e] or ()
-                if processors:
-                    context = self._token_context[e].update_and_fetch(inputs[e : e + 1])
-                    token_context.append(context)
-                    for processor in processors:
-                        sample_logits = processor(context, sample_logits)
-                processed_logits.append(sample_logits)
-            logits = mx.concatenate(processed_logits, axis=0)
-
-        # Normalize the logits
-        logprobs = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
-
-        # One batched call when the batch shares a sampler.
-        samplers = [
-            self.fallback_sampler if s is None else s
-            for s in (self.samplers or [None] * len(self.uids))
-        ]
-        if not samplers or all(s is samplers[0] for s in samplers):
-            sampled = (samplers[0] if samplers else self.fallback_sampler)(logprobs)
-        else:
-            sampled = mx.concatenate(
-                [s(logprobs[e : e + 1]) for e, s in enumerate(samplers)], axis=0
-            )
-
-        # Assign the next step to member variables and start computing it
-        # asynchronously
-        self._next_tokens = sampled
-        self._next_logprobs = list(logprobs)
-        mx.async_eval(self._next_tokens, self._next_logprobs, token_context)
-
-        # Eval the current tokens and current logprobs. After that also add
-        # them to self.tokens so that it always represents the tokens contained
-        # in the KV Cache.
-        mx.eval(inputs, self._current_logprobs)
-        inputs = inputs.tolist()
-        for sti, ti in zip(self.tokens, inputs):
-            sti.append(ti)
-        return inputs, self._current_logprobs
-
-    def extract_cache(self, idx: int) -> List[Any]:
-        return [c.extract(idx) for c in self.prompt_cache]
-
-    def filter(self, keep: List[int]):
-        """Filter the batch to keep only the specified indices."""
-        self.uids = [self.uids[idx] for idx in keep]
-        if not keep:
-            self.prompt_cache.clear()
-        else:
-            for c in self.prompt_cache:
-                c.filter(keep)
-        self.tokens = [self.tokens[idx] for idx in keep]
-        self.samplers = [self.samplers[idx] for idx in keep]
-        self.logits_processors = [self.logits_processors[idx] for idx in keep]
-        self.max_tokens = [self.max_tokens[idx] for idx in keep]
-        self.stop_sequences = [self.stop_sequences[idx] for idx in keep]
-
-        self._next_tokens = self._next_tokens[keep] if keep else None
-        self._next_logprobs = [self._next_logprobs[idx] for idx in keep]
-        self._token_context = [self._token_context[idx] for idx in keep]
-        self._num_tokens = [self._num_tokens[idx] for idx in keep]
-        self._matchers = [self._matchers[idx] for idx in keep]
-
-    def next(self) -> List[Response]:
-        """
-        Generate the next batch of tokens.
-
-        Returns:
-            List of Response objects for each sequence in the batch.
-        """
-        if not self.uids:
-            return []
-
-        tokens, logprobs = self._step()
-
-        keep = []
-        responses = []
-        for i in range(len(self.uids)):
-            finish_reason = None
-
-            self._num_tokens[i] += 1
-            if self._num_tokens[i] >= self.max_tokens[i]:
-                finish_reason = "length"
-
-            if self._matchers[i].advance(tokens[i]):
-                finish_reason = "stop"
-
-            if finish_reason is not None:
-                responses.append(
-                    self.Response(
-                        uid=self.uids[i],
-                        token=tokens[i],
-                        logprobs=logprobs[i],
-                        finish_reason=finish_reason,
-                        prompt_cache=self.extract_cache(i),
-                        all_tokens=self.tokens[i],
-                    )
-                )
-            else:
-                keep.append(i)
-                responses.append(
-                    self.Response(
-                        uid=self.uids[i],
-                        token=tokens[i],
-                        logprobs=logprobs[i],
-                        finish_reason=None,
-                        prompt_cache=None,
-                        all_tokens=None,
-                    )
-                )
-
-        if len(keep) < len(self.uids):
-            self.filter(keep)
-
-        return responses
-
-    @classmethod
-    def empty(
-        cls,
-        model: nn.Module,
-        fallback_sampler: Sampler,
-    ):
-        return cls(
-            model=model,
-            fallback_sampler=fallback_sampler,
-            uids=[],
-            inputs=mx.array([], dtype=mx.uint32),
-            prompt_cache=[],
-            tokens=[],
-            samplers=[],
-            logits_processors=[],
-            max_tokens=[],
-            stop_sequences=[],
-        )
-
-
-class BatchGenerator:
-    """
-    A batch generator implements continuous batching.
-
-    This class provides automatic management of prompt processing and generation
-    batches, handling the transition between the two.
-
-    It also allows for segmented prompt processing which guarantees that the
-    generator will stop at these boundaries when processing an input.
-    """
-
-    def __init__(
-        self,
-        model: nn.Module,
-        *,
-        max_tokens: int = 128,
-        stop_tokens: Optional[Sequence[Sequence[int]]] = None,
-        sampler: Optional[Sampler] = None,
-        logits_processors: Optional[List[LogitsProcessor]] = None,
-        completion_batch_size: int = 32,
-        prefill_batch_size: int = 8,
-        prefill_step_size: int = 2048,
-        max_kv_size: Optional[int] = None,
-        stream=None,
-    ):
-        self.model = model
-        self.max_tokens = max_tokens
-        self.sampler = sampler or greedy_sampler
-        self.logits_processors = logits_processors or []
-        self.uid_count = 0
-        self.prefill_step_size = prefill_step_size
-        self.prefill_batch_size = prefill_batch_size
-        self.completion_batch_size = max(completion_batch_size, prefill_batch_size)
-        self.max_kv_size = max_kv_size
-
-        self._stream = stream or generation_stream
-
-        self._default_stop_sequences = StopSequences(
-            stop_tokens if stop_tokens else None,
-        )
-        self._uid_count = 0
-        self._prompt_batch = PromptProcessingBatch.empty(
-            self.model,
-            self.sampler,
-            prefill_step_size=prefill_step_size,
-        )
-        self._generation_batch = GenerationBatch.empty(self.model, self.sampler)
-        self._unprocessed_sequences = deque()
-        self._currently_processing = []
-
-        self._counters = BatchCounters()
-
-        self._old_wired_limit = maybe_set_recommended_wired_limit()
-
-    @property
-    def stream(self):
-        return self._stream
-
-    def close(self):
-        if self._old_wired_limit is not None:
-            mx.synchronize(self._stream)
-            mx.set_wired_limit(self._old_wired_limit)
-            self._old_wired_limit = None
-
-    def __del__(self):
-        self.close()
-
-    @contextlib.contextmanager
-    def stats(self):
-        """The work this generator does while the block runs.
-
-        Readings are taken on entry and exit and subtracted, so nested windows
-        each report their own interval.
-        """
-        stats = BatchStats()
-        start = BatchCountersSnapshot(**asdict(self._counters))
-        try:
-            yield stats
-        finally:
-            end = BatchCountersSnapshot(**asdict(self._counters))
-            stats += BatchCountersSnapshot.between(start, end)
-
-    def insert(
-        self,
-        prompts: List[List[int]],
-        max_tokens: Optional[List[int]] = None,
-        caches: Optional[List[List[Any]]] = None,
-        all_tokens: Optional[List[List[int]]] = None,
-        samplers: Optional[List[Sampler]] = None,
-        logits_processors: Optional[List[List[LogitsProcessor]]] = None,
-        stop_sequences: Optional[List[StopSequences]] = None,
-    ):
-        return self.insert_segments(
-            [[p] for p in prompts],
-            max_tokens,
-            caches,
-            all_tokens,
-            samplers,
-            logits_processors,
-            stop_sequences,
-        )
-
-    def insert_segments(
-        self,
-        segments: List[List[List[int]]],
-        max_tokens: Optional[List[int]] = None,
-        caches: Optional[List[List[Any]]] = None,
-        all_tokens: Optional[List[List[int]]] = None,
-        samplers: Optional[List[Sampler]] = None,
-        logits_processors: Optional[List[List[LogitsProcessor]]] = None,
-        stop_sequences: Optional[List[StopSequences]] = None,
-    ):
-        num_segments = len(segments)
-
-        max_tokens = max_tokens or [self.max_tokens] * num_segments
-        all_tokens = all_tokens or [[] for _ in segments]
-        samplers = _normalize_samplers(samplers, n=num_segments, fallback=self.sampler)
-        logits_processors = _normalize_logits_processors(
-            logits_processors or [self.logits_processors] * num_segments,
-            n=num_segments,
-        )
-        stop_sequences = stop_sequences or (
-            [self._default_stop_sequences] * num_segments
-        )
-
-        caches = caches or [None] * num_segments
-
-        # Validate before touching any state: ``zip`` pairs up to the shortest.
-        opts = {
-            "max_tokens": max_tokens,
-            "caches": caches,
-            "all_tokens": all_tokens,
-            "samplers": samplers,
-            "logits_processors": logits_processors,
-            "stop_sequences": stop_sequences,
-        }
-        for k, v in opts.items():
-            if len(v) != num_segments:
-                raise ValueError(
-                    f"Option {k} must have one entry per segment: expected "
-                    f"{num_segments}, got {len(v)}."
-                )
-
-        uids = list(range(self._uid_count, self._uid_count + num_segments))
-        pending = []
-        for uid, seq, m, c, at, s, lp, sm in zip(
-            uids,
-            segments,
-            max_tokens,
-            caches,
-            all_tokens,
-            samplers,
-            logits_processors,
-            stop_sequences,
-        ):
-            seq = [segment for segment in seq if segment]
-            if not seq:
-                raise ValueError(f"Sequence {uid} has an empty prompt.")
-            if m <= 0:
-                raise ValueError(f"Sequence {uid}'s max_tokens must be > 0.")
-            if len(seq[-1]) != 1:
-                seq.append(seq[-1][-1:])
-                seq[-2] = seq[-2][:-1]
-            if c is None:
-                c = make_prompt_cache(self.model, self.max_kv_size)
-            pending.append((uid, seq, m, c, at, s, lp, sm))
-
-        self._unprocessed_sequences.extend(pending)
-        self._uid_count += num_segments
-
-        return uids
-
-    def _find_uids(self, uids):
-        uids = set(uids)
-        results = {}
-        for i, uid_i in enumerate(self._generation_batch.uids):
-            if uid_i in uids:
-                results[uid_i] = (2, i)
-        for i, uid_i in enumerate(self._prompt_batch.uids):
-            if uid_i in uids:
-                results[uid_i] = (1, i)
-        for i, seq in enumerate(self._unprocessed_sequences):
-            if seq[0] in uids:
-                results[seq[0]] = (0, i)
-        return results
-
-    def extract_cache(self, uids):
-        results = {}
-        for uid, (stage, idx) in self._find_uids(uids).items():
-            if stage == 0:
-                results[uid] = self._unprocessed_sequences[idx][3:5]
-            elif stage == 1:
-                results[uid] = (
-                    self._prompt_batch.extract_cache(idx),
-                    self._prompt_batch.tokens[idx],
-                )
-            else:
-                results[uid] = (
-                    self._generation_batch.extract_cache(idx),
-                    self._generation_batch.tokens[idx],
-                )
-        return results
-
-    def remove(self, uids, return_prompt_caches=False):
-        caches = {}
-        if return_prompt_caches:
-            caches = self.extract_cache(uids)
-
-        keep = (
-            set(range(len(self._unprocessed_sequences))),
-            set(range(len(self._prompt_batch))),
-            set(range(len(self._generation_batch))),
-        )
-        for stage, idx in self._find_uids(uids).values():
-            keep[stage].remove(idx)
-
-        if len(keep[0]) < len(self._unprocessed_sequences):
-            self._unprocessed_sequences = deque(
-                x for i, x in enumerate(self._unprocessed_sequences) if i in keep[0]
-            )
-        if len(keep[1]) < len(self._prompt_batch):
-            self._prompt_batch.filter(sorted(keep[1]))
-            self._currently_processing = [
-                x for i, x in enumerate(self._currently_processing) if i in keep[1]
-            ]
-        if len(keep[2]) < len(self._generation_batch):
-            self._generation_batch.filter(sorted(keep[2]))
-
-        return caches
-
-    @property
-    def prompt_cache_nbytes(self):
-        total = sum(c.nbytes for p in self._unprocessed_sequences for c in p[3])
-        total += sum(c.nbytes for c in self._prompt_batch.prompt_cache)
-        total += sum(c.nbytes for c in self._generation_batch.prompt_cache)
-        return total
-
-    def _make_batch(self, n: int):
-        uids = []
-        caches = []
-        tokens = []
-        samplers = []
-        logits_processors = []
-        max_tokens = []
-        stop_sequences = []
-        for _ in range(n):
-            sequence = self._unprocessed_sequences.popleft()
-            uids.append(sequence[0])
-            caches.append(sequence[3])
-            tokens.append(sequence[4])
-            samplers.append(sequence[5])
-            logits_processors.append(sequence[6])
-            max_tokens.append(sequence[2])
-            stop_sequences.append(sequence[7])
-            self._currently_processing.append(
-                [sequence[1], 0, sum(len(s) for s in sequence[1])]
-            )
-
-        return PromptProcessingBatch(
-            model=self.model,
-            uids=uids,
-            caches=caches,
-            tokens=tokens,
-            prefill_step_size=self.prefill_step_size,
-            samplers=samplers,
-            fallback_sampler=self.sampler,
-            logits_processors=logits_processors,
-            stop_sequences=stop_sequences,
-            max_tokens=max_tokens,
-        )
-
-    def _next(self):
-        generation_responses = []
-        prompt_responses = []
-
-        # Generate tokens first
-        if len(self._generation_batch) > 0:
-            tic = time.perf_counter()
-            generation_responses = self._generation_batch.next()
-            self._counters.decode_time += time.perf_counter() - tic
-            self._counters.generation_tokens += len(generation_responses)
-            self._counters.generation_steps += 1
-            if self._counters.generation_steps % 512 == 0:
-                mx.clear_cache()
-
-        # Exit early because we already have our hands full with decoding
-        if len(self._generation_batch) >= self.completion_batch_size:
-            return prompt_responses, generation_responses
-
-        # Check if we have sequences and add them to the prompt batch
-        n = min(
-            self.prefill_batch_size - len(self._prompt_batch),
-            self.completion_batch_size - len(self._generation_batch),
-            len(self._unprocessed_sequences),
-        )
-        if n > 0:
-            self._prompt_batch.extend(self._make_batch(n))
-
-        # Split the prompt sequences to the ones moving to generation and the rest
-        keep = []
-        split = []
-        for i, seq in enumerate(self._currently_processing):
-            segments = seq[0]
-            if len(segments) == 1 and len(segments[0]) == 1:
-                split.append(i)
-            else:
-                keep.append(i)
-
-        # Actually split off part of the prompt batch and start generation
-        if split:
-            last_inputs = [self._currently_processing[i][0][0] for i in split]
-            progress = [(self._currently_processing[i][2],) * 2 for i in split]
-            self._currently_processing = [self._currently_processing[i] for i in keep]
-            gen_batch = self._prompt_batch.split(split).generate(last_inputs)
-            for i, p in enumerate(progress):
-                prompt_responses.append(
-                    PromptProcessingBatch.Response(
-                        gen_batch.uids[i],
-                        p,
-                        True,
-                        True,
-                    )
-                )
-            self._generation_batch.extend(gen_batch)
-
-        # Extract the next prompts input
-        prompts = []
-        for i, seq in enumerate(self._currently_processing):
-            response = PromptProcessingBatch.Response(
-                self._prompt_batch.uids[i], 0, False, False
-            )
-            segments = seq[0]
-            n = min(len(segments[0]), self.prefill_step_size)
-            prompts.append(segments[0][:n])
-            segments[0] = segments[0][n:]
-            if len(segments[0]) == 0:
-                segments.pop(0)
-                response.end_of_segment = True
-            seq[1] += len(prompts[-1])
-            response.progress = (seq[1], seq[2])
-            prompt_responses.append(response)
-
-        # Process the prompts
-        self._counters.prompt_tokens += sum(len(p) for p in prompts)
-        tic = time.perf_counter()
-        self._prompt_batch.prompt(prompts)
-        self._counters.prompt_time += time.perf_counter() - tic
-
-        return prompt_responses, generation_responses
-
-    def next(self):
-        """
-        Get the next batch of responses.
-
-        Returns:
-            Tuple of prompt processing responses and generation responses.
-        """
-        with mx.stream(self._stream):
-            return self._next()
-
-    def next_generated(self):
-        """
-        Return only generated tokens ignoring batch generation responses.
-
-        Returns:
-            List of GenerationBatch.Response objects
-        """
-        with mx.stream(self._stream):
-            while True:
-                prompt_responses, generation_responses = self._next()
-                if not generation_responses and prompt_responses:
-                    continue
-                return generation_responses
-
-
 @dataclass
 class BatchResponse:
     """
     A data object to hold a batch generation response.
 
     Args:
-        texts: (List[str]): The generated text for each prompt.
+        texts (List[str]): The generated text for each prompt.
         stats (BatchStats): Statistics about the generation.
-        caches: Optional prompt caches for each sequence.
         token_ids (Optional[List[List[int]]]): The generated token IDs for each
             prompt. Only present when ``return_token_ids=True``.
         logprobs (Optional[List[List[float]]]): The per-token log-probabilities
@@ -2141,7 +1188,6 @@ class BatchResponse:
 
     texts: List[str]
     stats: BatchStats
-    caches: Optional[List[List[Any]]]
     token_ids: Optional[List[List[int]]] = None
     logprobs: Optional[List[List[float]]] = None
 
@@ -2150,82 +1196,154 @@ def batch_generate(
     model,
     tokenizer,
     prompts: List[List[int]],
-    prompt_caches: Optional[List[List[Any]]] = None,
     max_tokens: Union[int, List[int]] = 128,
     verbose: bool = False,
-    return_prompt_caches: bool = False,
     return_token_ids: bool = False,
     return_logprobs: bool = False,
+    sampler: Optional[Sampler] = None,
+    logits_processors: Optional[List[LogitsProcessor]] = None,
+    max_kv_size: Optional[int] = None,
     **kwargs,
 ) -> BatchResponse:
     """
     Generate responses for the given batch of prompts.
 
     Args:
-       model (nn.Module): The language model.
-       tokenizer (PreTrainedTokenizer): The tokenizer.
-       prompts (List[List[int]]): The input prompts.
-       prompt_caches (List[List[Any]], optional): Pre-computed prompt-caches
-          for each input prompt. Note, unlike ``generate_step``, the caches
-          won't be updated in-place.
-       verbose (bool): If ``True``, print tokens and timing information.
-          Default: ``False``.
-       max_tokens (Union[int, List[int]): Maximum number of output tokens. This
-          can be per prompt if a list is provided.
-       return_prompt_caches (bool): Return the prompt caches in the batch
-          responses. Default: ``False``.
-       return_token_ids (bool): Return the generated token IDs in the batch
-          responses. Default: ``False``.
-       return_logprobs (bool): Return the per-token log-probability of the
-          sampled token for each generated token. Useful for reinforcement
-          learning (e.g. RLOO, PPO) where behavior log-probabilities are needed
-          for importance weighting. Default: ``False``.
-       kwargs: The remaining options get passed to :obj:`BatchGenerator`.
-          See :obj:`BatchGenerator` for more details.
+        model (nn.Module): The language model.
+        tokenizer (PreTrainedTokenizer): The tokenizer.
+        prompts (List[List[int]]): The input prompts.
+        max_tokens (Union[int, List[int]]): Maximum number of output tokens.
+            This can be per prompt if a list is provided.
+        verbose (bool): If ``True``, print tokens and timing information.
+            Default: ``False``.
+        return_token_ids (bool): Return the generated token IDs in the batch
+            responses. Default: ``False``.
+        return_logprobs (bool): Return the per-token log-probability of the
+            sampled token for each generated token. Default: ``False``.
+        sampler (Sampler, optional): A sampler for sampling a token from log
+            probabilities. Default: ``None``.
+        logits_processors (List[LogitsProcessor], optional): Logits processors
+            applied to every sequence. Default: ``None``.
+        max_kv_size (int, optional): Maximum KV cache length. Default: ``None``.
+        kwargs: The remaining options get passed to
+            :class:`mlx_lm.generator.Generator`.
     """
+    if max_kv_size is not None:
+        if "token_storage" in kwargs:
+            raise ValueError(
+                "Give max_kv_size to token_storage instead of passing both."
+            )
+        kwargs["token_storage"] = make_token_storage(max_kv_size=max_kv_size)
 
-    gen = BatchGenerator(
-        model,
-        stop_tokens=[[t] for t in tokenizer.eos_token_ids],
-        **kwargs,
-    )
     num_samples = len(prompts)
+    if isinstance(max_tokens, int):
+        max_tokens_list = [max_tokens] * num_samples
+    else:
+        max_tokens_list = list(max_tokens)
+        if len(max_tokens_list) != num_samples:
+            raise ValueError(
+                f"max_tokens must have one entry per prompt: expected "
+                f"{num_samples}, got {len(max_tokens_list)}."
+            )
+
+    if num_samples == 0:
+        stats = BatchStats(peak_memory=mx.get_peak_memory() / 1e9)
+        return BatchResponse(
+            texts=[],
+            stats=stats,
+            token_ids=[] if return_token_ids else None,
+            logprobs=[] if return_logprobs else None,
+        )
+
+    eos_token_ids = set(tokenizer.eos_token_ids)
+    processors = tuple(logits_processors) if logits_processors else ()
+    results = [[] for _ in range(num_samples)]
+    logprob_results = [[] for _ in range(num_samples)] if return_logprobs else None
+
     fin = 0
     if verbose:
         print(f"[batch_generate] Finished processing 0/{num_samples} ...", end="\r")
 
-    if isinstance(max_tokens, int):
-        max_tokens = [max_tokens] * len(prompts)
+    wall_start = time.perf_counter()
+    prompt_tokens = sum(len(p) for p in prompts)
+    prompt_time = 0.0
+    generation_tokens = 0
+    generation_steps = 0
+    decode_time = 0.0
+    prev_did_prefill = False
 
-    uids = gen.insert(prompts, max_tokens, caches=prompt_caches)
-    results = {uid: [] for uid in uids}
-    logprob_results = {uid: [] for uid in uids} if return_logprobs else None
-    prompt_caches = {}
-    with gen.stats() as stats:
-        while responses := gen.next_generated():
-            for r in responses:
-                if r.finish_reason is not None:
-                    if return_prompt_caches:
-                        prompt_caches[r.uid] = r.prompt_cache
+    with SequenceGenerator(model, **kwargs) as gen:
+        for handle, (prompt, limit) in enumerate(
+            zip(prompts, max_tokens_list, strict=True)
+        ):
+            add_kwargs = {
+                "tokens": prompt,
+                "logits_processors": processors,
+                "logprobs": 0 if return_logprobs else None,
+                "max_tokens": limit,
+            }
+            if sampler is not None:
+                add_kwargs["sampler"] = sampler
+            gen.add(handle, **add_kwargs)
+
+        while len(gen) > 0:
+            in_prefill = len(gen) - gen.num_waiting - gen.num_decoding > 0
+            tic = time.perf_counter()
+            step = gen.step()
+            dt = time.perf_counter() - tic
+
+            did_prefill = in_prefill or bool(step.cached)
+            if step.cached:
+                prompt_tokens -= sum(step.cached.values())
+            # The async decode overlaps the previous step's prefill on GPU.
+            if did_prefill or prev_did_prefill:
+                prompt_time += dt
+            elif step.new_tokens:
+                decode_time += dt
+            prev_did_prefill = did_prefill
+
+            if not step.new_tokens:
+                continue
+
+            generation_steps += 1
+            to_remove = []
+            for item in step.new_tokens:
+                generation_tokens += len(item.tokens)
+                stopped = False
+                for idx, token in enumerate(item.tokens):
+                    if token in eos_token_ids:
+                        stopped = True
+                        break
+                    results[item.handle].append(token)
+                    if logprob_results is not None:
+                        logprob_results[item.handle].append(item.logprobs[idx].logprob)
+                if stopped and not item.is_done:
+                    to_remove.append(item.handle)
+                if stopped or item.is_done:
+                    fin += 1
                     if verbose:
-                        fin += 1
                         print(
                             f"[batch_generate] Finished processing {fin}/{num_samples} ...",
                             end="\r",
                         )
-                if r.finish_reason != "stop":
-                    results[r.uid].append(r.token)
-                    if return_logprobs:
-                        logprob_results[r.uid].append(r.logprobs[r.token].item())
-    gen.close()
+            if to_remove:
+                gen.remove(to_remove)
+
+    stats = BatchStats(
+        prompt_tokens=prompt_tokens,
+        prompt_time=prompt_time,
+        generation_tokens=generation_tokens,
+        generation_steps=generation_steps,
+        decode_time=decode_time,
+        wall_time=time.perf_counter() - wall_start,
+        peak_memory=mx.get_peak_memory() / 1e9,
+    )
     if verbose:
         print(f"[batch_generate] Finished processing {fin}/{num_samples}")
 
-    # Return results in correct order
-    texts = [tokenizer.decode(results[uid]) for uid in uids]
-    caches = [prompt_caches[uid] for uid in uids] if return_prompt_caches else None
-    token_ids = [results[uid] for uid in uids] if return_token_ids else None
-    logprobs = [logprob_results[uid] for uid in uids] if return_logprobs else None
+    texts = [tokenizer.decode(tokens) for tokens in results]
+    token_ids = results if return_token_ids else None
+    logprobs = logprob_results if return_logprobs else None
     if verbose:
         print(
             f"[batch_generate] Prompt: {stats.prompt_tokens} tokens, {stats.prompt_tps:.3f} tokens-per-sec"
@@ -2235,7 +1353,7 @@ def batch_generate(
             f"{stats.generation_tps:.3f} tokens-per-sec"
         )
         print(f"[batch_generate] Peak memory: {stats.peak_memory:.3f} GB")
-    return BatchResponse(texts, stats, caches, token_ids, logprobs)
+    return BatchResponse(texts, stats, token_ids, logprobs)
 
 
 def main():

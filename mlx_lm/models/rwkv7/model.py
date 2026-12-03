@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.rwkv7 import checkpoint
 from mlx_lm.models.rwkv7.config import ModelArgs
@@ -74,6 +73,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return [legacy_cache.ArraysCache(size=3) for _ in range(len(self.layers))]

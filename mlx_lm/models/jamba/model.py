@@ -6,7 +6,6 @@ import mlx.nn as nn
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.jamba import checkpoint
 from mlx_lm.models.jamba.config import ModelArgs
@@ -82,12 +81,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        caches = []
-        for layer in self.model.layers:
-            if layer.is_attn:
-                caches.append(legacy_cache.KVCache())
-            else:
-                caches.append(legacy_cache.ArraysCache(size=2))
-        return caches

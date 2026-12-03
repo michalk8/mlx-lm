@@ -7,7 +7,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma3n import checkpoint
 from mlx_lm.models.gemma3n.config import ModelArgs, TextConfig
@@ -216,21 +215,6 @@ class LanguageModel(nn.Module):
         per_layer_projection = self.per_layer_projection_norm(per_layer_projection)
         return (per_layer_projection + per_layer_inputs) * (2.0**-0.5)
 
-    def make_cache(self):
-        caches = []
-        for layer_type in self.config.layer_types[: self.first_kv_shared_layer_idx]:
-            if layer_type == "full_attention":
-                caches.append(legacy_cache.KVCache())
-            elif layer_type == "sliding_attention":
-                caches.append(
-                    legacy_cache.RotatingKVCache(
-                        max_size=self.config.sliding_window, keep=0
-                    )
-                )
-            else:
-                raise NotImplementedError(f"Unknown layer type: {layer_type}")
-        return caches
-
 
 class Gemma3n(nn.Module):
     def __init__(self, args: ModelArgs):
@@ -247,9 +231,6 @@ class Gemma3n(nn.Module):
         return self.language_model(
             inputs, cache=cache, input_embeddings=input_embeddings
         )
-
-    def make_cache(self):
-        return self.language_model.make_cache()
 
 
 class Model(BaseModel):
@@ -278,9 +259,6 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.language_model.layers
-
-    def make_cache(self):
-        return self.model.make_cache()
 
     def layer_caches(
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory

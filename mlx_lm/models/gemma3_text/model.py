@@ -6,7 +6,6 @@ import mlx.nn as nn
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import ZeroCenteredRMSNorm
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma3_text import checkpoint
 from mlx_lm.models.gemma3_text.config import ModelArgs
@@ -15,7 +14,6 @@ from mlx_lm.models.gemma3_text.layers import TransformerBlock
 __all__ = [
     "Gemma3TextModel",
     "Model",
-    "make_cache",
 ]
 
 
@@ -68,16 +66,6 @@ class Gemma3TextModel(nn.Module):
         return self.norm(h)
 
 
-def make_cache(args: ModelArgs):
-    caches = []
-    for i in range(args.num_hidden_layers):
-        if i % args.sliding_window_pattern == args.sliding_window_pattern - 1:
-            caches.append(legacy_cache.KVCache())
-        else:
-            caches.append(legacy_cache.RotatingKVCache(max_size=args.sliding_window))
-    return caches
-
-
 class Model(BaseModel):
     model_args = ModelArgs
 
@@ -111,6 +99,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return make_cache(self.args)

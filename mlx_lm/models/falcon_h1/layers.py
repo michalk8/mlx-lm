@@ -18,7 +18,6 @@ from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.recurrent import ssm_update
 from mlx_lm.layers.rope import initialize_rope
-from mlx_lm.models.cache import ArraysCache
 
 __all__ = [
     "FalconH1Attention",
@@ -165,7 +164,7 @@ class FalconH1Mixer(nn.Module):
     def _conv(
         self,
         conv_input: mx.array,
-        cache: Optional[ArraysCache],
+        cache: Optional[StateCacheHandle],
         mask: Optional[mx.array],
     ) -> mx.array:
         if mask is not None:
@@ -197,7 +196,7 @@ class FalconH1Mixer(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
-        cache: Optional[ArraysCache],
+        cache: Optional[StateCacheHandle],
         mask: Optional[mx.array],
     ) -> mx.array:
         batch_size, seq_len, _ = hidden_states.shape

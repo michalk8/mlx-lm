@@ -1,6 +1,6 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Any, Dict, List
+from typing import Dict
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -8,7 +8,6 @@ import mlx.nn as nn
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.kimi_linear import checkpoint
 from mlx_lm.models.kimi_linear.config import ModelArgs
@@ -95,12 +94,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        caches: List[Any] = []
-        for layer in self.layers:
-            if layer.is_linear:
-                caches.append(legacy_cache.ArraysCache(size=4))
-            else:
-                caches.append(legacy_cache.KVCache())
-        return caches

@@ -4,7 +4,6 @@ import mlx.core as mx
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.deepseek_v32.model import DeepseekV32Model
 from mlx_lm.models.deepseek_v32.model import Model as DSV32Model
 from mlx_lm.models.glm_moe_dsa.config import ModelArgs
@@ -49,17 +48,3 @@ class Model(DSV32Model):
     def __init__(self, config: ModelArgs):
         super().__init__(config)
         self.model = GlmMoeDsaModel(config)
-
-    def make_cache(self):
-        # Shared layers run no indexer, so they get no indexer KVCache.
-        caches = []
-        for layer in self.layers:
-            if getattr(layer.self_attn, "skip_topk", False):
-                caches.append(legacy_cache.CacheList(legacy_cache.KVCache()))
-            else:
-                caches.append(
-                    legacy_cache.CacheList(
-                        legacy_cache.KVCache(), legacy_cache.KVCache()
-                    )
-                )
-        return caches

@@ -13,22 +13,16 @@ import mlx.nn as nn
 from mlx.utils import tree_flatten
 
 from mlx_lm.cache import (
+    DenseTokenStorage,
     KeyCache,
     ModelCache,
     TransientTokenStorage,
+    load_sequence,
     make_token_storage,
+    save_sequence,
 )
 from mlx_lm.kernels import sparse_attention
 from mlx_lm.models import qwen4_exp
-from mlx_lm.models.cache import (
-    CacheList,
-    KVCache,
-    QuantizedKVCache,
-    key_cache_handle,
-    load_prompt_cache,
-    make_prompt_cache,
-    save_prompt_cache,
-)
 from mlx_lm.models.qwen4_exp import layers
 
 TEXT_CONFIG = dict(
@@ -73,8 +67,10 @@ def stock_mask(indexer, x, cache):
     split = indexer.n_heads * indexer.head_dim
     q = qk[..., :split].reshape(B, S, indexer.n_heads, indexer.head_dim)
     raw_k = qk[..., split:].reshape(B, S, indexer.head_dim)
-    offset = cache.offset
-    raw_k = cache.update_and_fetch(raw_k[:, None], raw_k[:, None])[0][:, 0]
+    handle = cache.allocate_tokens(num_tokens=S)[0]
+    offset = int(handle.offset.item())
+    (raw_k,) = handle.update_and_fetch(raw_k[:, None])
+    raw_k = raw_k[:, 0]
     kv_len = raw_k.shape[1]
     if kv_len <= indexer.token_budget:
         return None
@@ -100,9 +96,34 @@ def stock_mask(indexer, x, cache):
     return (keep[..., :kv_len] | own)[:, None]
 
 
-def index_cache(keys, blocks):
-    """The indexer's legacy caches of keys and block keys, as it reads them."""
-    return key_cache_handle(keys), key_cache_handle(blocks)
+def make_index_caches(indexer, dtype):
+    """Stock and indexer KeyCache ModelCaches for one sequence."""
+    stock = ModelCache(
+        [
+            KeyCache(
+                num_heads=1,
+                key_dim=indexer.head_dim,
+                dtype=dtype,
+                token_storage=DenseTokenStorage,
+            )
+        ]
+    )
+    stock.allocate_sequence()
+    keys_layer = KeyCache(
+        num_heads=1,
+        key_dim=indexer.head_dim,
+        dtype=dtype,
+        token_storage=DenseTokenStorage,
+    )
+    blocks_layer = KeyCache(
+        num_heads=1,
+        key_dim=indexer.head_dim,
+        dtype=dtype,
+        token_storage=DenseTokenStorage,
+    )
+    indexer_cache = ModelCache([(keys_layer, blocks_layer)])
+    indexer_cache.allocate_sequence()
+    return stock, indexer_cache, keys_layer, blocks_layer
 
 
 def transient_index_cache(indexer, x):
@@ -169,18 +190,28 @@ class TestQSASparse(unittest.TestCase):
         ):
             mx.set_default_device(device)
             indexer = model_for(dtype).layers[3].self_attn.indexer
-            stock, keys, blocks = KVCache(), KVCache(), KVCache()
+            stock, idx_cache, keys_layer, blocks_layer = make_index_caches(
+                indexer, dtype
+            )
             for i, n in enumerate(steps):
                 if isinstance(n, str) and n.startswith("trim"):
-                    for c in (stock, keys, blocks):
-                        c.trim(int(n[5:]))
+                    trim_n = int(n[5:])
+                    stock.rollback((trim_n,))
+                    idx_cache.rollback((trim_n,))
                     continue
                 if n == "keys":
-                    n_blocks = keys.offset // 4
-                    raw = keys.keys[:, 0, : n_blocks * 4].reshape(1, n_blocks, 4, -1)
+                    length = idx_cache.lengths[0]
+                    n_blocks = length // 4
+                    keys_stored = keys_layer.storage.read_sequence(
+                        0, length=length, longest=idx_cache.longest[0]
+                    ).rows[0]["keys"][0]
+                    blocks_stored = blocks_layer.storage.read_sequence(
+                        0, length=length, longest=idx_cache.longest[0]
+                    ).rows[0]["keys"][0]
+                    raw = keys_stored[:, 0, : n_blocks * 4].reshape(1, n_blocks, 4, -1)
                     ref = raw.astype(mx.float32).mean(axis=2).astype(raw.dtype)
                     ref = indexer.block_rope(indexer.k_layernorm(ref))
-                    out = blocks.keys[:, 0, 3 : n_blocks * 4 : 4]
+                    out = blocks_stored[:, 0, 3 : n_blocks * 4 : 4]
                     if device == mx.gpu:
                         self.assertTrue(mx.array_equal(out, ref), (dtype, i))
                     elif dtype == mx.float32:
@@ -189,19 +220,21 @@ class TestQSASparse(unittest.TestCase):
                 x = mx.random.normal((1, n, 64), key=mx.random.key(i)).astype(dtype)
                 ref = stock_mask(indexer, x, stock)
                 with patch.object(layers, "_TOPK_KEY_BLOCK", key_block):
-                    out = indexer(x, cache=index_cache(keys, blocks))
+                    out = indexer(x, cache=idx_cache.allocate_tokens(num_tokens=n)[0])
                 if ref is None:
                     self.assertIsNone(out)
                     continue
                 # The positions stay in the keys (the own block can run past them).
-                self.assertTrue((out[0] < keys.offset).all().item())
-                mask = layers._key_mask(*out, keys.offset)
+                length = idx_cache.lengths[0]
+                self.assertTrue((out[0] < length).all().item())
+                mask = layers._key_mask(*out, length)
                 self.assertTrue(mx.array_equal(mask, ref), (device, dtype, i))
             # Without a cache.
             x = mx.random.normal((1, 22, 64), key=mx.random.key(99)).astype(dtype)
             out = indexer(x, cache=transient_index_cache(indexer, x))
             self.assertTrue((out[0] < x.shape[1]).all().item())
-            ref = stock_mask(indexer, x, KVCache())
+            fresh_stock, _, _, _ = make_index_caches(indexer, dtype)
+            ref = stock_mask(indexer, x, fresh_stock)
             self.assertTrue(mx.array_equal(layers._key_mask(*out, x.shape[1]), ref))
 
     def test_sparse_matches_masked(self):
@@ -223,16 +256,22 @@ class TestQSASparse(unittest.TestCase):
                 sparse = model_for(dtype, sparse_prefill_min_context=0)
                 dense = model_for(dtype, sparse_attention=False)
                 ids = mx.random.randint(2, 256, (2, 60), key=mx.random.key(1))
-                caches = [make_prompt_cache(m) for m in (sparse, sparse, dense)]
+                caches = [m.create_cache() for m in (sparse, sparse, dense)]
+                for c in caches:
+                    c.allocate_sequence()
                 outs = []
                 for s, e in chunks:
                     x = ids[:1, s:e]
                     with patch.object(layers, "_TOPK_KEY_BLOCK", 3):
                         with count_paths() as counts:
-                            a = sparse(x, cache=caches[0])
+                            a = sparse(
+                                x, cache=caches[0].allocate_tokens(num_tokens=e - s)
+                            )
                         with patch.object(layers, "_QUERY_BLOCK", 2):
-                            a2 = sparse(x, cache=caches[1])
-                    b = dense(x, cache=caches[2])
+                            a2 = sparse(
+                                x, cache=caches[1].allocate_tokens(num_tokens=e - s)
+                            )
+                    b = dense(x, cache=caches[2].allocate_tokens(num_tokens=e - s))
                     self.assertTrue(mx.array_equal(a, a2), (device, dtype, s))
                     self.assertTrue(mx.allclose(a, b, atol=atol), (device, dtype, s))
                     # One QSA layer: past the budget, the sparse path ran.
@@ -242,16 +281,18 @@ class TestQSASparse(unittest.TestCase):
                     ref = sparse(ids[:1, :46])
                     out = mx.concatenate(outs, axis=1)
                     self.assertTrue(mx.allclose(out, ref, atol=1e-4))
-                # Batch decode with left padding: a row with state and a fresh row.
+                # Batch decode with mismatched lengths: a row with state and a fresh row.
                 merged = []
                 for m, c in zip((sparse, dense), caches[::2]):
-                    fresh = make_prompt_cache(m)
-                    merged.append([x.merge([x, y]) for x, y in zip(c, fresh)])
+                    batch = m.create_cache()
+                    batch.copy_sequence_from(c, sequence=0)
+                    batch.allocate_sequence()
+                    merged.append(batch)
                 for i in range(46, 52):
                     x = ids[:, i : i + 1]
                     with count_paths() as counts:
-                        a = sparse(x, cache=merged[0])
-                    b = dense(x, cache=merged[1])
+                        a = sparse(x, cache=merged[0].allocate_tokens(num_tokens=1))
+                    b = dense(x, cache=merged[1].allocate_tokens(num_tokens=1))
                     self.assertTrue(mx.allclose(a, b, atol=atol), (device, dtype, i))
                     # Batch decode also reads only the picked keys.
                     self.assertEqual(counts(), (1, 0), (device, dtype, i))
@@ -285,7 +326,8 @@ class TestQSASparse(unittest.TestCase):
                     sparse_prefill_min_context=0,
                     sparse_prefill_fused=fused,
                 )
-                cache = make_prompt_cache(model)
+                cache = model.create_cache()
+                cache.allocate_sequence()
                 with (
                     count_paths() as counts,
                     patch.object(sparse_attention, "indexed_attention", record),
@@ -293,7 +335,12 @@ class TestQSASparse(unittest.TestCase):
                         sparse_attention, "default_variant", return_value=variant
                     ),
                 ):
-                    out = [model(ids[:, s:e], cache=cache) for s, e in chunks]
+                    out = [
+                        model(
+                            ids[:, s:e], cache=cache.allocate_tokens(num_tokens=e - s)
+                        )
+                        for s, e in chunks
+                    ]
                     outs.append(out + [model(ids)])
                 self.assertEqual(counts(), (5, 0) if sparse else (0, 5), variant)
             self.assertEqual(calls, [True] * 4, variant)
@@ -321,24 +368,34 @@ class TestQSASparse(unittest.TestCase):
                 sparse_prefill_fused=False,
             )
             ids = mx.random.randint(2, 256, (1, 40), key=mx.random.key(9))
-            cache = make_prompt_cache(model)
+            cache = model.create_cache()
+            cache.allocate_sequence()
             with patch.object(sparse_attention, "indexed_attention") as kernel:
                 with count_paths() as counts:
-                    model(ids[:, :20], cache=cache)
+                    model(ids[:, :20], cache=cache.allocate_tokens(num_tokens=20))
                 self.assertEqual(counts(), (0, 1), device)
                 with count_paths() as counts:
                     for s, e in [(20, 21), (21, 22), (22, 35)]:
-                        model(ids[:, s:e], cache=cache)
+                        model(
+                            ids[:, s:e], cache=cache.allocate_tokens(num_tokens=e - s)
+                        )
                 self.assertEqual(counts(), (3, 0), device)
             kernel.assert_not_called()
-            cache = make_prompt_cache(model)
+            cache = model.create_cache()
+            cache.allocate_sequences(num_sequences=2)
             with count_paths() as counts:
-                model(mx.concatenate([ids[:, :30], ids[:, 10:40]]), cache=cache)
+                model(
+                    mx.concatenate([ids[:, :30], ids[:, 10:40]]),
+                    cache=cache.allocate_tokens(num_tokens=30),
+                )
             self.assertEqual(counts(), (0, 1), device)
             with count_paths() as counts:
                 for i in range(30, 40):
                     x = ids[:, i : i + 1]
-                    model(mx.concatenate([x, x]), cache=cache)
+                    model(
+                        mx.concatenate([x, x]),
+                        cache=cache.allocate_tokens(num_tokens=1),
+                    )
             self.assertEqual(counts(), (10, 0), device)
 
             # Training past the budget: the loss and gradients of the stock model (the
@@ -374,59 +431,34 @@ class TestQSASparse(unittest.TestCase):
             # A quantized attention cache, below and past the budget.
             ids = mx.random.randint(2, 256, (1, 30), key=mx.random.key(10))
             outs = []
+            token_storage = make_token_storage(bits=8, group_size=32)
             for sparse in (True, False):
                 model = model_for(
                     mx.float32,
+                    indexer_head_dim=32,
                     sparse_attention=sparse,
                     sparse_prefill_min_context=0,
                 )
-                cache = [
-                    (
-                        CacheList(QuantizedKVCache(group_size=32), c[1], c[2])
-                        if isinstance(c, CacheList)
-                        else c
-                    )
-                    for c in make_prompt_cache(model)
-                ]
+                cache = model.create_cache(token_storage=token_storage)
+                cache.allocate_sequence()
                 with count_paths() as counts:
-                    out = [model(ids[:, :6], cache=cache)]
-                    out += [model(ids[:, i : i + 1], cache=cache) for i in range(6, 12)]
-                    out.append(model(ids[:, 12:], cache=cache))
+                    out = [model(ids[:, :6], cache=cache.allocate_tokens(num_tokens=6))]
+                    out += [
+                        model(
+                            ids[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1)
+                        )
+                        for i in range(6, 12)
+                    ]
+                    out.append(
+                        model(ids[:, 12:], cache=cache.allocate_tokens(num_tokens=18))
+                    )
                 # Past the budget: 4 decode steps and the last chunk.
                 self.assertEqual(counts(), (0, 5), device)
                 outs.append(mx.concatenate(out, axis=1))
             self.assertTrue(mx.array_equal(*outs), device)
 
-    def test_model_caches_match_legacy(self):
-        # The model's own caches pick and read the keys the legacy ones do: prefill
-        # chunks across block edges and the budget on the sparse path, then decode.
-        model = model_for(mx.float32, sparse_prefill_min_context=0)
-        ids = mx.random.randint(2, 256, (1, 40), key=mx.random.key(6))
-        legacy = make_prompt_cache(model)
-        cache = model.create_cache()
-        cache.allocate_sequence()
-        chunks = [(0, 9), (9, 10), (10, 23)] + [(i, i + 1) for i in range(23, 40)]
-        for s, e in chunks:
-            x = ids[:, s:e]
-            with count_paths() as counts:
-                a = model(x, cache=cache.allocate_tokens(num_tokens=e - s))
-            self.assertEqual(counts(), (int(e > 8), 0), s)
-            b = model(x, cache=legacy)
-            self.assertTrue(mx.allclose(a, b, atol=1e-5), s)
-
-        # Quantized keys and values take the masked path.
-        model = model_for(mx.float32, indexer_head_dim=32, sparse_prefill_min_context=0)
-        token_storage = make_token_storage(bits=8, group_size=32)
-        cache = model.create_cache(token_storage=token_storage)
-        cache.allocate_sequence()
-        with count_paths() as counts:
-            for s, e in chunks:
-                model(ids[:, s:e], cache=cache.allocate_tokens(num_tokens=e - s))
-        self.assertEqual(counts(), (0, len(chunks)))
-
     def test_padded_rows_match_alone(self):
-        # A padded row of a batch matches the same row alone: left padding (a fresh
-        # row merged next to one with state) and right padding (batch generator). On
+        # A fresh row merged next to one with state matches the same row alone. On
         # the GPU, B = 2 and B = 1 round differently, which can change near ties of the
         # top k: there the batch is only compared with the masked path.
         for device in self.devices():
@@ -440,50 +472,54 @@ class TestQSASparse(unittest.TestCase):
             steps = mx.concatenate([steps, steps])
 
             def decode(model, cache, B):
-                return [model(steps[:B, i : i + 1], cache=cache) for i in range(16)]
+                return [
+                    model(
+                        steps[:B, i : i + 1], cache=cache.allocate_tokens(num_tokens=1)
+                    )
+                    for i in range(16)
+                ]
 
             def alone(n):
-                cache = make_prompt_cache(sparse)
-                out = [sparse(b[:, :n], cache=cache)[:, -1:]]
+                cache = sparse.create_cache()
+                cache.allocate_sequence()
+                out = [
+                    sparse(b[:, :n], cache=cache.allocate_tokens(num_tokens=n))[:, -1:]
+                ]
                 return mx.concatenate(out + decode(sparse, cache, 1), axis=1)
 
             def left(model):
-                cache = make_prompt_cache(model)
-                model(a[:, :25], cache=cache)
-                fresh = make_prompt_cache(model)
-                cache = [x.merge([x, y]) for x, y in zip(cache, fresh)]
-                out = model(mx.concatenate([a[:, 25:45], b[:, :20]]), cache=cache)
+                first = model.create_cache()
+                first.allocate_sequence()
+                model(a[:, :25], cache=first.allocate_tokens(num_tokens=25))
+                cache = model.create_cache()
+                cache.copy_sequence_from(first, sequence=0)
+                cache.allocate_sequence()
+                out = model(
+                    mx.concatenate([a[:, 25:45], b[:, :20]]),
+                    cache=cache.allocate_tokens(num_tokens=20),
+                )
                 return mx.concatenate([out[:, -1:]] + decode(model, cache, 2), axis=1)
 
-            def right(model):
-                empty = zip(make_prompt_cache(model), make_prompt_cache(model))
-                cache = [x.merge([x, y]) for x, y in empty]
-                for c in cache:
-                    c.prepare(lengths=[30, 18], right_padding=[0, 12])
-                model(mx.concatenate([a[:, :30], b[:, :30]]), cache=cache)
-                for c in cache:
-                    c.finalize()
-                return mx.concatenate(decode(model, cache, 2), axis=1)
-
-            for batch, n, first in [(left, 20, 0), (right, 18, 1)]:
-                out = batch(sparse)
-                self.assertTrue(mx.allclose(out, batch(dense), atol=1e-4), device)
-                if device == mx.cpu:
-                    ref = alone(n)[:, first:]
-                    self.assertTrue(mx.allclose(out[1:], ref, atol=1e-4), n)
+            out = left(sparse)
+            self.assertTrue(mx.allclose(out, left(dense), atol=1e-4), device)
+            if device == mx.cpu:
+                ref = alone(20)
+                self.assertTrue(mx.allclose(out[1:], ref, atol=1e-4))
 
     def test_prompt_cache_save_load(self):
         model = model_for(mx.float32)
         ids = mx.random.randint(2, 256, (1, 40), key=mx.random.key(2))
-        cache = make_prompt_cache(model)
-        model(ids[:, :30], cache=cache)
+        cache = model.create_cache()
+        cache.allocate_sequence()
+        model(ids[:, :30], cache=cache.allocate_tokens(num_tokens=30))
         with tempfile.TemporaryDirectory() as d:
             f = os.path.join(d, "cache.safetensors")
-            save_prompt_cache(f, cache)
-            loaded = load_prompt_cache(f)
+            save_sequence(cache, f, sequence=0)
+            loaded = model.create_cache()
+            load_sequence(loaded, f)
         for i in range(30, 35):
-            a = model(ids[:, i : i + 1], cache=cache)
-            b = model(ids[:, i : i + 1], cache=loaded)
+            a = model(ids[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1))
+            b = model(ids[:, i : i + 1], cache=loaded.allocate_tokens(num_tokens=1))
             self.assertTrue(mx.array_equal(a, b))
 
 

@@ -8,7 +8,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import RawKVCache, RawKVCacheHandle, TokenStorageFactory
 from mlx_lm.layers.attention import scaled_dot_product_attention
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.phi3small.config import ModelArgs
 
 __all__ = [
@@ -83,23 +82,7 @@ class Attention(nn.Module):
         keys, values = cache.update_and_fetch(keys, values)
 
         if self.block_sparse:
-            if isinstance(cache, RawKVCacheHandle):
-                query_positions, key_positions = cache.qk_positions()
-            else:
-                # Legacy caches return their rows by slot: a batch cache pads
-                # each sequence on the left, and a rotating one keeps the last
-                # positions in a ring.
-                query_positions = mx.array(offset).reshape(-1, 1) + mx.arange(L)
-                key_positions = mx.arange(keys.shape[-2])[None]
-                if isinstance(cache, legacy_cache.BatchRotatingKVCache):
-                    first = cache.offset[:, None] - keys.shape[-2]
-                    key_positions = first + key_positions
-                    if cache.rotated:
-                        key_positions = mx.roll(
-                            key_positions, shift=cache._idx, axis=-1
-                        )
-                elif isinstance(cache, legacy_cache.BatchKVCache):
-                    key_positions = key_positions - cache.left_padding[:, None]
+            query_positions, key_positions = cache.qk_positions()
             output = self._block_sparse_attention(
                 queries,
                 keys,

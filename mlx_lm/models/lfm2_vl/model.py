@@ -5,7 +5,7 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.models.base import BaseModel
-from mlx_lm.models.lfm2.model import Lfm2Model, make_cache
+from mlx_lm.models.lfm2.model import Lfm2Model
 from mlx_lm.models.lfm2_vl import checkpoint
 from mlx_lm.models.lfm2_vl.config import ModelArgs
 
@@ -51,6 +51,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.language_model.layers
-
-    def make_cache(self):
-        return make_cache(self.layers)

@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.models.base import BaseModel
-from mlx_lm.models.cache import ArraysCache
 from mlx_lm.models.mamba import checkpoint
 from mlx_lm.models.mamba.config import ModelArgs
 from mlx_lm.models.mamba.layers import Mamba
@@ -48,6 +47,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.backbone.layers
-
-    def make_cache(self):
-        return [ArraysCache(size=2) for _ in range(len(self.layers))]

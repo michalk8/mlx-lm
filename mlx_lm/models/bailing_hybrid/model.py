@@ -7,7 +7,6 @@ from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.distributed import PipelineMixin
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.bailing_hybrid import checkpoint
 from mlx_lm.models.bailing_hybrid.config import ModelArgs
 from mlx_lm.models.bailing_hybrid.layers import DecoderLayer
@@ -121,12 +120,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.pipeline_layers
-
-    def make_cache(self):
-        caches = []
-        for l in self.layers:
-            if l.is_global:
-                caches.append(legacy_cache.KVCache())
-            else:
-                caches.append(legacy_cache.ArraysCache(size=1))
-        return caches

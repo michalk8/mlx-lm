@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.models.base import BaseModel
-from mlx_lm.models.cache import ArraysCache, RotatingKVCache
 from mlx_lm.models.recurrent_gemma import checkpoint
 from mlx_lm.models.recurrent_gemma.config import ModelArgs
 from mlx_lm.models.recurrent_gemma.layers import Griffin
@@ -48,12 +47,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        cache = []
-        for layer in self.layers:
-            if layer.temporal_block_type == "recurrent":
-                cache.append(ArraysCache(size=2))
-            else:
-                cache.append(RotatingKVCache(max_size=self.args.attention_window_size))
-        return cache

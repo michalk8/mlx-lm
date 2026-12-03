@@ -14,7 +14,6 @@ from mlx_lm.cache import (
 )
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.recurrent import create_ssm_mask, ssm_update
-from mlx_lm.models.cache import ArraysCache
 from mlx_lm.models.mamba2.config import ModelArgs
 
 __all__ = [
@@ -109,7 +108,7 @@ class Mamba2Block(nn.Module):
     def _conv(
         self,
         conv_input: mx.array,
-        cache: Optional[ArraysCache],
+        cache: Optional[StateCacheHandle],
         mask: Optional[mx.array],
     ) -> mx.array:
         if mask is not None:
@@ -141,7 +140,7 @@ class Mamba2Block(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
-        cache: Optional[ArraysCache],
+        cache: Optional[StateCacheHandle],
         mask: Optional[mx.array],
     ) -> mx.array:
         batch_size, seq_len, _ = hidden_states.shape

@@ -2,7 +2,6 @@
 
 
 from mlx_lm import generate, load
-from mlx_lm.models.cache import make_prompt_cache
 
 # Specify the checkpoint
 checkpoint = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
@@ -35,7 +34,7 @@ prompt = tokenizer.apply_chat_template(
     tools=list(tools.values()),
 )
 
-prompt_cache = make_prompt_cache(model)
+prompt_cache = model.create_cache()
 
 # Generate the initial tool call:
 response = generate(

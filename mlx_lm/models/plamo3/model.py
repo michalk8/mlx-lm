@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.plamo3 import checkpoint
 from mlx_lm.models.plamo3.config import ModelArgs
@@ -80,15 +79,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers.layers
-
-    def make_cache(self):
-        caches = []
-        for layer in self.layers:
-            if layer.full_attn:
-                c = legacy_cache.KVCache()
-            else:
-                c = legacy_cache.RotatingKVCache(
-                    max_size=self.config.attention_window_size
-                )
-            caches.append(c)
-        return caches

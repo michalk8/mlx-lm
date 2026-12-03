@@ -18,7 +18,6 @@ from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import SwigluOAI, ZeroCenteredRMSNorm
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.rope import initialize_rope
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.minimax_m3_vl.config import TextArgs
 
 __all__ = [
@@ -132,7 +131,7 @@ class Attention(nn.Module):
 
         # Select before the cache advances: it moves its offset array in place.
         if self.is_sparse_attn:
-            index_cache = legacy_cache.key_cache_handle(cache[1])
+            index_cache = cache[1]
             mask = self._block_mask(x, mask, offset, index_cache)
         k, v = kv_cache.update_and_fetch(k, v)
         # Keep the indexer cache in the graph: below the block budget nothing

@@ -40,7 +40,6 @@ from mlx_lm.cache import (
     save_sequence,
 )
 from mlx_lm.cache.kv.storage import StoredTokens
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models import llama, qwen3_next
 
 
@@ -135,9 +134,7 @@ class Sequences:
         self.history = []
 
     def alone(self, history, new):
-        cache = legacy_cache.make_prompt_cache(self.model)
-        self.model(mx.array(history)[None], cache=cache)
-        return self.model(mx.array(new)[None], cache=cache)[0]
+        return self.model(mx.array(history + new)[None])[0, len(history) :]
 
     def check(self, logits, new):
         for sequence, tokens in enumerate(new):

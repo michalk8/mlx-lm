@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import mlx.core as mx
 from mlx.utils import tree_flatten, tree_map
 
+from mlx_lm.cache import DenseTokenStorage
 from mlx_lm.chat_templates.muse_spark import RESPONSE_FORMAT
 from mlx_lm.generate import TextStateMachine
 from mlx_lm.models import muse_spark
-from mlx_lm.models.cache import RotatingKVCache
 from tests import test_models
 from tests.model_parallel_tests import Group
 
@@ -152,9 +152,16 @@ class TestMuseSpark(unittest.TestCase):
         full = model(tokens)
 
         # Prefill in two chunks, then decode past the sliding window.
-        cache = model.make_cache()
-        steps = [model(tokens[:, :6], cache=cache), model(tokens[:, 6:12], cache=cache)]
-        steps += [model(tokens[:, i : i + 1], cache=cache) for i in range(12, 16)]
+        cache = model.create_cache()
+        cache.allocate_sequences(num_sequences=tokens.shape[0])
+        steps = [
+            model(tokens[:, :6], cache=cache.allocate_tokens(num_tokens=6)),
+            model(tokens[:, 6:12], cache=cache.allocate_tokens(num_tokens=6)),
+        ]
+        steps += [
+            model(tokens[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1))
+            for i in range(12, 16)
+        ]
         # The last hidden state is bf16.
         self.assertTrue(
             mx.allclose(mx.concatenate(steps, axis=1), full, rtol=1e-3, atol=1e-3)
@@ -192,8 +199,10 @@ class TestMuseSpark(unittest.TestCase):
             text = model.model.language_model
             self.assertEqual(text.fa_idx, fa_idx)
             self.assertEqual(text.swa_idx, 0)
-            caches = model.make_cache()
-            self.assertEqual([isinstance(c, RotatingKVCache) for c in caches], sliding)
+            caches = model.layer_caches(
+                dtype=model.compute_dtype, token_storage=DenseTokenStorage
+            )
+            self.assertEqual([c.storage.window is not None for c in caches], sliding)
 
     def test_embed_inputs(self):
         model = create_model(vision=True)
@@ -212,13 +221,28 @@ class TestMuseSpark(unittest.TestCase):
         image, inputs = image_prompt(model, h=12, w=16)
         h = model.embed_inputs(inputs, pixel_values=[image])[None]
         inputs = inputs[None]
-        one = model(inputs, cache=model.make_cache(), input_embeddings=h)
+        one_cache = model.create_cache()
+        one_cache.allocate_sequence()
+        one = model(
+            inputs,
+            cache=one_cache.allocate_tokens(num_tokens=inputs.shape[1]),
+            input_embeddings=h,
+        )
 
         # The first chunk ends in the image rows.
-        cache = model.make_cache()
+        cache = model.create_cache()
+        cache.allocate_sequence()
         steps = [
-            model(inputs[:, :7], cache=cache, input_embeddings=h[:, :7]),
-            model(inputs[:, 7:], cache=cache, input_embeddings=h[:, 7:]),
+            model(
+                inputs[:, :7],
+                cache=cache.allocate_tokens(num_tokens=7),
+                input_embeddings=h[:, :7],
+            ),
+            model(
+                inputs[:, 7:],
+                cache=cache.allocate_tokens(num_tokens=inputs.shape[1] - 7),
+                input_embeddings=h[:, 7:],
+            ),
         ]
         self.assertTrue(
             mx.allclose(mx.concatenate(steps, axis=1), one, rtol=1e-3, atol=1e-3)

@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.cohere2.config import ModelArgs
 from mlx_lm.models.cohere2.layers import TransformerBlock
@@ -77,19 +76,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        caches = []
-        for i in range(self.args.num_hidden_layers):
-            if (
-                i % self.args.sliding_window_pattern
-                == self.args.sliding_window_pattern - 1
-            ):
-                caches.append(legacy_cache.KVCache())
-            else:
-                caches.append(
-                    legacy_cache.RotatingKVCache(
-                        max_size=self.args.sliding_window, keep=0
-                    )
-                )
-        return caches

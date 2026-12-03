@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.nanbeige import checkpoint
 from mlx_lm.models.nanbeige.config import ModelArgs
@@ -80,12 +79,6 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return [
-            legacy_cache.KVCache()
-            for _ in range(self.model.num_loops * len(self.model.layers))
-        ]
 
     def layer_caches(
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory

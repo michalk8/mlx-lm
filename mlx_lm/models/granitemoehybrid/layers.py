@@ -20,7 +20,6 @@ from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import ssm_update
 from mlx_lm.layers.rope import initialize_rope
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.granitemoehybrid.config import ModelArgs
 
 __all__ = [
@@ -120,7 +119,7 @@ class GraniteMoeHybridMamba2Mixer(nn.Module):
     def _conv(
         self,
         conv_input: mx.array,
-        cache: Optional[legacy_cache.ArraysCache],
+        cache: Optional[StateCacheHandle],
         mask: Optional[mx.array],
     ) -> mx.array:
         if mask is not None:
@@ -152,7 +151,7 @@ class GraniteMoeHybridMamba2Mixer(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
-        cache: Optional[legacy_cache.ArraysCache],
+        cache: Optional[StateCacheHandle],
         mask: Optional[mx.array],
     ) -> mx.array:
         batch_size, seq_len, _ = hidden_states.shape

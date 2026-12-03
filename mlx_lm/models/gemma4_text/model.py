@@ -8,7 +8,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma4_text import checkpoint
 from mlx_lm.models.gemma4_text.config import ModelArgs
@@ -19,7 +18,6 @@ __all__ = [
     "Model",
     "layer_caches",
     "logit_softcap",
-    "make_cache",
     "moe_quant_predicate",
 ]
 
@@ -226,20 +224,6 @@ def moe_quant_predicate(path, _):
     return True
 
 
-def make_cache(args: ModelArgs):
-    """A cache for each layer before the KV-shared ones, which reuse earlier caches."""
-    first_kv_shared = args.num_hidden_layers - args.num_kv_shared_layers
-    caches = []
-    for i in range(first_kv_shared):
-        if args.layer_types[i] == "full_attention":
-            caches.append(legacy_cache.KVCache())
-        else:
-            caches.append(
-                legacy_cache.RotatingKVCache(max_size=args.sliding_window, keep=0)
-            )
-    return caches
-
-
 def layer_caches(
     layers: Sequence[DecoderLayer],
     *,
@@ -301,9 +285,6 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return make_cache(self.args)
 
     def layer_caches(
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory

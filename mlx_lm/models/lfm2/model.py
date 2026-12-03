@@ -6,7 +6,6 @@ import mlx.nn as nn
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.lfm2 import checkpoint
 from mlx_lm.models.lfm2.config import ModelArgs
@@ -15,7 +14,6 @@ from mlx_lm.models.lfm2.layers import Lfm2DecoderLayer
 __all__ = [
     "Lfm2Model",
     "Model",
-    "make_cache",
 ]
 
 
@@ -62,17 +60,6 @@ class Lfm2Model(nn.Module):
         return self.embedding_norm(h)
 
 
-def make_cache(layers):
-    return [
-        (
-            legacy_cache.KVCache()
-            if l.is_attention_layer
-            else legacy_cache.ArraysCache(size=1)
-        )
-        for l in layers
-    ]
-
-
 class Model(BaseModel):
     model_args = ModelArgs
 
@@ -100,6 +87,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return make_cache(self.layers)

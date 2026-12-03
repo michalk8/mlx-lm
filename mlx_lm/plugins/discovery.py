@@ -78,7 +78,7 @@ class Registry:
         if module is None:
             return None
 
-        # Helper modules, such as mlx_lm.models.cache, have no Model.
+        # Helper modules, such as mlx_lm.models.base, have no Model.
         if self.attribute is not None and not hasattr(module, self.attribute):
             return None
         return module

@@ -1,7 +1,6 @@
 # Copyright © 2026 Apple Inc.
 
 from collections.abc import Callable
-from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -9,7 +8,6 @@ import mlx.nn as nn
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.qwen4_exp import checkpoint
 from mlx_lm.models.qwen4_exp.config import ModelArgs, TextArgs
@@ -96,22 +94,3 @@ class Model(BaseModel):
     @property
     def layers(self) -> list[DecoderLayer]:
         return self.model.layers
-
-    def make_cache(self) -> list[Any]:
-        caches = []
-        for layer in self.layers:
-            if layer.layer_type == "full_attention":
-                # The attention keys and values, then the indexer's keys and
-                # block keys.
-                caches.append(
-                    legacy_cache.CacheList(
-                        legacy_cache.KVCache(),
-                        legacy_cache.KVCache(),
-                        legacy_cache.KVCache(),
-                    )
-                )
-            else:
-                # The deltanet conv and recurrent state; a PLE layer adds its
-                # conv state and n-gram context.
-                caches.append(legacy_cache.ArraysCache(2 if layer.ple is None else 4))
-        return caches

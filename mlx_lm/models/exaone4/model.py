@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.exaone4.config import ModelArgs
 from mlx_lm.models.exaone4.layers import TransformerBlock
@@ -86,13 +85,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return [
-            (
-                legacy_cache.RotatingKVCache(max_size=self.args.sliding_window, keep=0)
-                if l.self_attn.is_local
-                else legacy_cache.KVCache()
-            )
-            for l in self.layers
-        ]

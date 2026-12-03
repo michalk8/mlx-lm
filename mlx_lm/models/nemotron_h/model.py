@@ -6,7 +6,6 @@ import mlx.nn as nn
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.nemotron_h import checkpoint
 from mlx_lm.models.nemotron_h.config import ModelArgs
@@ -94,15 +93,6 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.backbone.layers
-
-    def make_cache(self):
-        caches = []
-        for l in self.layers:
-            if l.block_type == "M":
-                caches.append(legacy_cache.ArraysCache(size=2))
-            elif l.block_type == "*":
-                caches.append(legacy_cache.KVCache())
-        return caches
 
     def layer_caches(
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory

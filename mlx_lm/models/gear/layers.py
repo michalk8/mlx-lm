@@ -19,7 +19,6 @@ from mlx_lm.cache import (
 )
 from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.rope import initialize_rope
-from mlx_lm.models.cache import ArraysCache
 from mlx_lm.models.gear.config import ModelArgs
 
 __all__ = [
@@ -238,7 +237,7 @@ class ConvKVGatedMixer(nn.Module):
         self,
         x: mx.array,
         conv: nn.Conv1d,
-        cache: Optional[ArraysCache],
+        cache: Optional[StateCacheHandle],
         cache_idx: int,
     ) -> mx.array:
         n_keep = self.L_cache - 1

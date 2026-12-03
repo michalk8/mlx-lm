@@ -9,7 +9,6 @@ from mlx.nn.layers.distributed import shard_linear
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.distributed import PipelineMixin, gather_last_axis
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.ministral3 import checkpoint
 from mlx_lm.models.ministral3.config import ModelArgs
@@ -209,13 +208,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.pipeline_layers
-
-    def make_cache(self):
-        return [
-            (
-                legacy_cache.RotatingKVCache(max_size=self.model.sliding_window)
-                if layer.use_sliding
-                else legacy_cache.KVCache()
-            )
-            for layer in self.layers
-        ]

@@ -23,7 +23,6 @@ from mlx_lm.kernels import sparse_attention
 from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.qwen4_exp.config import TextArgs
 
 __all__ = [
@@ -339,10 +338,7 @@ class Attention(nn.Module):
         # `cache` holds the attention keys and values, then the indexer's keys and
         # block keys.
         kv_cache = cache[0]
-        index_cache = (
-            legacy_cache.key_cache_handle(cache[1]),
-            legacy_cache.key_cache_handle(cache[2]),
-        )
+        index_cache = (cache[1], cache[2])
         offset = kv_cache.offset
 
         q, gate = mx.split(self.q_proj(x).reshape(B, S, self.n_heads, -1), 2, axis=-1)

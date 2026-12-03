@@ -11,7 +11,6 @@ from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import splice
 from mlx_lm.layers.distributed import PipelineMixin, gather_last_axis
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.muse_spark import checkpoint
 from mlx_lm.models.muse_spark.config import ModelArgs, TextArgs
@@ -292,17 +291,3 @@ class Model(BaseModel):
     @property
     def layers(self) -> list[TransformerBlock]:
         return self.model.language_model.pipeline_layers
-
-    def make_cache(
-        self,
-    ) -> list[legacy_cache.KVCache | legacy_cache.RotatingKVCache]:
-        return [
-            (
-                legacy_cache.RotatingKVCache(
-                    max_size=self.model.language_model.sliding_window
-                )
-                if layer.use_sliding
-                else legacy_cache.KVCache()
-            )
-            for layer in self.layers
-        ]

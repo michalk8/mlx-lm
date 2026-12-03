@@ -157,7 +157,7 @@ class TextModel(PipelineMixin, nn.Module):
         h = self.embed_tokens(inputs)
         batch, length, _ = h.shape
         layers = self.pipeline_layers
-        cache = cache or self.make_cache()
+        cache = cache or self._empty_cache()
         start_pos = cache[0].offset
         # Every layer's window holds the same rows, so all use the same indices.
         previous = 0 if cache[0].window is None else cache[0].window.shape[1]
@@ -197,8 +197,7 @@ class TextModel(PipelineMixin, nn.Module):
             out = mx.distributed.all_gather(out)[:batch]
         return self.norm(out)
 
-    def make_cache(self) -> list[CompressedCacheHandle]:
-        # For the legacy callers: a handle per layer, kept across forwards.
+    def _empty_cache(self) -> list[CompressedCacheHandle]:
         handles = []
         for _ in self.pipeline_layers:
             storage = CompressedStorage(window_size=self.args.sliding_window)
@@ -345,6 +344,3 @@ class Model(BaseModel):
     @property
     def layers(self) -> list[DecoderLayer]:
         return self.model.pipeline_layers
-
-    def make_cache(self) -> list[CompressedCacheHandle]:
-        return self.model.make_cache()

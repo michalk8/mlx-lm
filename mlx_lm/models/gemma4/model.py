@@ -11,7 +11,6 @@ from mlx_lm.models.gemma4_text.model import (
     Gemma4TextModel,
     layer_caches,
     logit_softcap,
-    make_cache,
     moe_quant_predicate,
 )
 
@@ -78,9 +77,6 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.language_model.layers
-
-    def make_cache(self):
-        return make_cache(self.args.text)
 
     def layer_caches(
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory

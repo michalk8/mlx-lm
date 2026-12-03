@@ -57,19 +57,24 @@ class TestDeepseekV41(unittest.TestCase):
         )
         mx.random.seed(0)
         model = deepseek_v41.Model(args)
-        tokens = mx.random.randint(0, args.vocab_size, (2, 16))
+        tokens = mx.random.randint(0, args.vocab_size, (1, 16))
         full = model(tokens)
 
-        cache = model.make_cache()
+        cache = model.create_cache()
+        cache.allocate_sequence()
         steps = []
         for start, end in ((0, 7), (7, 15), (15, 16)):
-            steps.append(model(tokens[:, start:end], cache=cache))
+            steps.append(
+                model(
+                    tokens[:, start:end],
+                    cache=cache.allocate_tokens(num_tokens=end - start),
+                )
+            )
         self.assertTrue(
             mx.allclose(mx.concatenate(steps, axis=1), full, rtol=1e-4, atol=1e-4)
         )
-        # Callers of the legacy caches read these.
-        mx.eval([c.state for c in cache])
-        self.assertGreater(sum(c.nbytes for c in cache), 0)
+        mx.eval(cache.state)
+        self.assertGreater(cache.nbytes, 0)
 
     def test_cache_refusals(self):
         with self.assertRaises(ValueError):

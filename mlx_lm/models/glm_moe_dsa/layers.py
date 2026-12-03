@@ -15,7 +15,6 @@ from mlx_lm.layers.attention import (
     scaled_dot_product_attention,
     sparse_attention,
 )
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.deepseek_v32.layers import (
     DeepseekV32Attention,
     DeepseekV32DecoderLayer,
@@ -77,7 +76,7 @@ class GlmMoeDsaAttention(DeepseekV32Attention):
             and kv_latent.shape[2] >= min_context(self, q_pe, kv_latent, k_pe)
         )
         if self.indexer is not None:
-            index_cache = legacy_cache.key_cache_handle(cache[1])
+            index_cache = cache[1]
             if sparse:
                 topk_indices = blocked_topk(self.indexer, x, qr, mask, index_cache)
             else:

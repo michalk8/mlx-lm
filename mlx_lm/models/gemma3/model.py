@@ -7,7 +7,7 @@ from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma3 import checkpoint
 from mlx_lm.models.gemma3.config import ModelArgs
-from mlx_lm.models.gemma3_text.model import Gemma3TextModel, make_cache
+from mlx_lm.models.gemma3_text.model import Gemma3TextModel
 
 __all__ = [
     "Gemma3Model",
@@ -58,6 +58,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.language_model.layers
-
-    def make_cache(self):
-        return make_cache(self.args.text)

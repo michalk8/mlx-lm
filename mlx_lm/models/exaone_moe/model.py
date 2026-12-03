@@ -8,7 +8,6 @@ from mlx.nn.layers.distributed import shard_inplace, shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.exaone_moe import checkpoint
 from mlx_lm.models.exaone_moe.config import ModelArgs
@@ -151,16 +150,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        caches = []
-        for layer in self.layers:
-            if layer.is_sliding_window:
-                caches.append(
-                    legacy_cache.RotatingKVCache(
-                        max_size=self.args.sliding_window, keep=0
-                    )
-                )
-            else:
-                caches.append(legacy_cache.KVCache())
-        return caches

@@ -10,7 +10,6 @@ from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import ZeroCenteredRMSNorm
 from mlx_lm.layers.distributed import PipelineMixin
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.minimax_m3_vl import checkpoint
 from mlx_lm.models.minimax_m3_vl.config import ModelArgs, TextArgs
@@ -171,14 +170,3 @@ class Model(BaseModel):
     @property
     def layers(self) -> List[nn.Module]:
         return self.model.language_model.pipeline_layers
-
-    def make_cache(self) -> List[Any]:
-        # Only sparse layers have indexer keys; an unused KVCache breaks .state.
-        return [
-            (
-                legacy_cache.CacheList(legacy_cache.KVCache(), legacy_cache.KVCache())
-                if layer.self_attn.is_sparse_attn
-                else legacy_cache.CacheList(legacy_cache.KVCache())
-            )
-            for layer in self.layers
-        ]

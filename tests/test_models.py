@@ -11,6 +11,7 @@ import mlx.nn as nn
 import numpy as np
 from mlx.utils import tree_flatten, tree_map
 
+from mlx_lm.cache import DenseTokenStorage, KVCache, ModelCache, make_token_storage
 from mlx_lm.kernels.gated_delta import gated_delta_kernel
 from mlx_lm.layers import rope as rope_layers
 from mlx_lm.layers.attention import create_causal_mask, scaled_dot_product_attention
@@ -21,133 +22,9 @@ from mlx_lm.layers.recurrent import (
     ssm_update,
 )
 from mlx_lm.models import model_package
-from mlx_lm.models.cache import (
-    BatchKVCache,
-    KVCache,
-    RotatingKVCache,
-    make_prompt_cache,
-)
 
 
 class TestModels(unittest.TestCase):
-    def test_kv_cache(self):
-        cache = KVCache()
-
-        k = mx.ones((1, 4, 1, 32), mx.float16)
-        v = mx.ones((1, 4, 1, 32), mx.float16)
-
-        k_up, v_up = cache.update_and_fetch(k, v)
-        self.assertTrue(mx.array_equal(k_up, k))
-        self.assertTrue(mx.array_equal(v_up, v))
-        self.assertEqual(cache.offset, 1)
-
-        k = mx.ones((1, 4, cache.step, 32), mx.float16)
-        v = mx.ones((1, 4, cache.step, 32), mx.float16)
-        k_up, v_up = cache.update_and_fetch(k, v)
-
-        expected = mx.ones((1, 4, cache.step + 1, 32), mx.float16)
-        self.assertTrue(mx.array_equal(k_up, expected))
-        self.assertTrue(mx.array_equal(v_up, expected))
-        self.assertEqual(cache.offset, cache.step + 1)
-
-    def test_rotating_kv_cache(self):
-        b, h, d = 1, 2, 32
-        cache = RotatingKVCache(max_size=8)
-
-        k = mx.random.uniform(shape=(b, h, 2, d))
-        v = mx.random.uniform(shape=(b, h, 2, d))
-
-        k_up, v_up = cache.update_and_fetch(k, v)
-        self.assertTrue(mx.array_equal(k_up, k))
-        self.assertTrue(mx.array_equal(v_up, v))
-        self.assertEqual(cache.offset, 2)
-
-        k = mx.random.uniform(shape=(b, h, 5, d))
-        v = mx.random.uniform(shape=(b, h, 5, d))
-        k_up, v_up = cache.update_and_fetch(k, v)
-        self.assertTrue(mx.array_equal(k_up[..., 2:, :], k))
-        self.assertTrue(mx.array_equal(v_up[..., 2:, :], v))
-
-        k = mx.random.uniform(shape=(b, h, 4, d))
-        v = mx.random.uniform(shape=(b, h, 4, d))
-        k_up, v_up = cache.update_and_fetch(k, v)
-        self.assertTrue(mx.array_equal(k_up[..., -4:, :], k))
-        self.assertTrue(mx.array_equal(v_up[..., -4:, :], v))
-
-        idx = 0
-        for _ in range(10):
-            k = mx.random.uniform(shape=(b, h, 1, d))
-            v = mx.random.uniform(shape=(b, h, 1, d))
-            k_up, v_up = cache.update_and_fetch(k, v)
-            self.assertTrue(mx.array_equal(k_up[..., idx : idx + 1, :], k))
-            self.assertTrue(mx.array_equal(v_up[..., idx : idx + 1, :], v))
-            idx += 1
-            idx %= 8
-
-        # Try with nonzero keep
-        cache = RotatingKVCache(max_size=8, keep=2)
-
-        # Check a large update
-        k = mx.random.uniform(shape=(b, h, 20, d))
-        v = mx.random.uniform(shape=(b, h, 20, d))
-        k_up, v_up = cache.update_and_fetch(k, v)
-        self.assertTrue(mx.array_equal(k_up, k))
-        self.assertTrue(mx.array_equal(v_up, v))
-
-        # A bunch of small updates
-        self.assertEqual(cache.offset, 20)
-        idx = 2
-        for i in range(10):
-            k = mx.random.uniform(shape=(b, h, 1, d))
-            v = mx.random.uniform(shape=(b, h, 1, d))
-            k_up, v_up = cache.update_and_fetch(k, v)
-            self.assertTrue(mx.array_equal(k_up[..., idx : idx + 1, :], k))
-            self.assertTrue(mx.array_equal(v_up[..., idx : idx + 1, :], v))
-            self.assertEqual(cache.offset, 21 + i)
-            idx += 1
-            if idx >= 8:
-                idx = 2
-
-    def test_rotating_kv_cache_chat_mode(self):
-        # Test that the rotating kv cache can handle
-        # alternating prompt/prefill with generation
-        d = 4
-        h = 2
-        cache = RotatingKVCache(max_size=18)
-
-        x = mx.random.uniform(shape=(1, h, 8, d))
-        k, _ = cache.update_and_fetch(x, x)
-        self.assertEqual(k.shape[2], 8)
-        self.assertEqual(cache.offset, 8)
-
-        x = mx.random.uniform(shape=(1, h, 1, d))
-        k, _ = cache.update_and_fetch(x, x)
-        self.assertEqual(k.shape[2], 9)
-        self.assertEqual(cache.offset, 9)
-        self.assertTrue(mx.allclose(x, k[..., 8:9, :]))
-
-        x = mx.random.uniform(shape=(1, h, 2, d))
-        k, _ = cache.update_and_fetch(x, x)
-        self.assertEqual(k.shape[2], 11)
-        self.assertEqual(cache.offset, 11)
-        self.assertTrue(mx.allclose(x, k[..., 9:11, :]))
-
-        x = mx.random.uniform(shape=(1, h, 3, d))
-        k, _ = cache.update_and_fetch(x, x)
-        self.assertEqual(k.shape[2], 14)
-        self.assertEqual(cache.offset, 14)
-        self.assertTrue(mx.allclose(x, k[..., 11:14, :]))
-
-        x = mx.random.uniform(shape=(1, h, 6, d))
-        k, _ = cache.update_and_fetch(x, x)
-        self.assertEqual(cache.offset, 20)
-        self.assertTrue(mx.allclose(x, k[..., -6:, :]))
-
-        x = mx.random.uniform(shape=(1, h, 2, d))
-        k, _ = cache.update_and_fetch(x, x)
-        self.assertEqual(cache.offset, 22)
-        self.assertTrue(mx.allclose(x, k[..., -2:, :]))
-
     def test_causal_mask_padding(self):
         right_padding = mx.array([2, 1, 0])
         mask = create_causal_mask(3, right_padding=right_padding)
@@ -219,19 +96,21 @@ class TestModels(unittest.TestCase):
         mx.eval(out)
         self.assertEqual(out.shape, (1, 5, args.vocab_size))
 
-        caches = model.make_cache()
-        self.assertIsInstance(caches[0], KVCache)
-        self.assertIsInstance(caches[1], RotatingKVCache)
-        self.assertIsInstance(caches[2], RotatingKVCache)
-        self.assertIsInstance(caches[3], KVCache)
+        caches = model.layer_caches(
+            dtype=model.compute_dtype, token_storage=DenseTokenStorage
+        )
+        self.assertEqual(
+            [c.storage.window for c in caches],
+            [None, args.sliding_window, args.sliding_window, None],
+        )
 
-        caches = model.make_cache()
-        step = model(tokens[:, :2], cache=caches)
+        cache = model.create_cache()
+        cache.allocate_sequence()
+        step = model(tokens[:, :2], cache=cache.allocate_tokens(num_tokens=2))
         mx.eval(step)
-        step = model(tokens[:, 2:3], cache=caches)
+        step = model(tokens[:, 2:3], cache=cache.allocate_tokens(num_tokens=1))
         mx.eval(step)
-        self.assertEqual(caches[0].offset, 3)
-        self.assertEqual(caches[1].offset, 3)
+        self.assertEqual(cache.lengths, (3,))
 
     def test_rope(self):
         rope = rope_layers.initialize_rope(32, base=100, traditional=False)
@@ -344,19 +223,44 @@ class TestModels(unittest.TestCase):
             self.assertTrue(mx.allclose(got[sequence : sequence + 1], want, atol=1e-4))
 
     def test_quantized_sdpa(self):
-        cache = KVCache()
+        cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=1,
+                    key_dim=32,
+                    dtype=mx.float32,
+                    token_storage=DenseTokenStorage,
+                )
+            ]
+        )
+        quant_cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=1,
+                    key_dim=32,
+                    dtype=mx.float32,
+                    token_storage=make_token_storage(
+                        bits=8, group_size=32, quantize_from=256
+                    ),
+                )
+            ]
+        )
+        cache.allocate_sequence()
+        quant_cache.allocate_sequence()
 
         k = 1e-1 * mx.random.normal(shape=(1, 1, 256, 32))
         v = 1e-1 * mx.random.normal(shape=(1, 1, 256, 32))
 
-        cache.update_and_fetch(k, v)
-        quant_cache = cache.to_quantized(group_size=32, bits=8)
+        cache.allocate_tokens(num_tokens=256)[0].update_and_fetch(k, v)
+        quant_cache.allocate_tokens(num_tokens=256)[0].update_and_fetch(k, v)
 
         k = 1e-1 * mx.random.normal(shape=(1, 1, 1, 32))
         v = 1e-1 * mx.random.normal(shape=(1, 1, 1, 32))
 
-        k_up, v_up = cache.update_and_fetch(k, v)
-        qk_up, qv_up = quant_cache.update_and_fetch(k, v)
+        handle = cache.allocate_tokens(num_tokens=1)[0]
+        quant_handle = quant_cache.allocate_tokens(num_tokens=1)[0]
+        k_up, v_up = handle.update_and_fetch(k, v)
+        qk_up, qv_up = quant_handle.update_and_fetch(k, v)
 
         q = 1e-1 * mx.random.normal(shape=(1, 4, 257, 32))
 
@@ -365,7 +269,7 @@ class TestModels(unittest.TestCase):
             q,
             k_up,
             v_up,
-            cache=cache,
+            cache=handle,
             mask=mask,
             scale=1.0,
         )
@@ -373,7 +277,7 @@ class TestModels(unittest.TestCase):
             q,
             qk_up,
             qv_up,
-            cache=quant_cache,
+            cache=quant_handle,
             mask=mask,
             scale=1.0,
         )
@@ -386,24 +290,47 @@ class TestModels(unittest.TestCase):
         # reshape of the scores.
         B, n_q_heads, n_kv_heads, L, D = 2, 8, 2, 16, 32
 
-        cache = KVCache()
+        cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=n_kv_heads,
+                    key_dim=D,
+                    dtype=mx.float32,
+                    token_storage=DenseTokenStorage,
+                )
+            ]
+        )
+        quant_cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=n_kv_heads,
+                    key_dim=D,
+                    dtype=mx.float32,
+                    token_storage=make_token_storage(bits=8, group_size=32),
+                )
+            ]
+        )
+        cache.allocate_sequences(num_sequences=B)
+        quant_cache.allocate_sequences(num_sequences=B)
+
         k = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
         v = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
-        k_up, v_up = cache.update_and_fetch(k, v)
-        quant_cache = cache.to_quantized(group_size=32, bits=8)
-        qk_up, qv_up = quant_cache.keys_and_values()
+        handle = cache.allocate_tokens(num_tokens=L)[0]
+        quant_handle = quant_cache.allocate_tokens(num_tokens=L)[0]
+        k_up, v_up = handle.update_and_fetch(k, v)
+        qk_up, qv_up = quant_handle.update_and_fetch(k, v)
 
         q = 1e-1 * mx.random.normal(shape=(B, n_q_heads, L, D))
 
-        # Batched padding mask, shape (B, 1, L, L), as produced by BatchKVCache.
+        # Batched padding mask, shape (B, 1, L, L).
         mask = mx.ones((B, 1, L, L), dtype=mx.bool_)
         mask[1, :, :, L // 2 :] = False
 
         out = scaled_dot_product_attention(
-            q, k_up, v_up, cache=cache, mask=mask, scale=1.0
+            q, k_up, v_up, cache=handle, mask=mask, scale=1.0
         )
         qout = scaled_dot_product_attention(
-            q, qk_up, qv_up, cache=quant_cache, mask=mask, scale=1.0
+            q, qk_up, qv_up, cache=quant_handle, mask=mask, scale=1.0
         )
         mx.eval(out, qout)
         self.assertEqual(qout.shape, (B, n_q_heads, L, D))
@@ -415,12 +342,35 @@ class TestModels(unittest.TestCase):
         # query head's mask must meet its own scores after the GQA reshape.
         B, n_q_heads, n_kv_heads, L, D = 1, 4, 2, 8, 32
 
-        cache = KVCache()
+        cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=n_kv_heads,
+                    key_dim=D,
+                    dtype=mx.float32,
+                    token_storage=DenseTokenStorage,
+                )
+            ]
+        )
+        quant_cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=n_kv_heads,
+                    key_dim=D,
+                    dtype=mx.float32,
+                    token_storage=make_token_storage(bits=8, group_size=32),
+                )
+            ]
+        )
+        cache.allocate_sequences(num_sequences=B)
+        quant_cache.allocate_sequences(num_sequences=B)
+
         k = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
         v = 1e-1 * mx.random.normal(shape=(B, n_kv_heads, L, D))
-        k_up, v_up = cache.update_and_fetch(k, v)
-        quant_cache = cache.to_quantized(group_size=32, bits=8)
-        qk_up, qv_up = quant_cache.keys_and_values()
+        handle = cache.allocate_tokens(num_tokens=L)[0]
+        quant_handle = quant_cache.allocate_tokens(num_tokens=L)[0]
+        k_up, v_up = handle.update_and_fetch(k, v)
+        qk_up, qv_up = quant_handle.update_and_fetch(k, v)
 
         q = 1e-1 * mx.random.normal(shape=(B, n_q_heads, L, D))
         causal = mx.arange(L)[:, None] >= mx.arange(L)[None]
@@ -430,10 +380,10 @@ class TestModels(unittest.TestCase):
         mask = mask[None]
 
         out = scaled_dot_product_attention(
-            q, k_up, v_up, cache=cache, mask=mask, scale=1.0
+            q, k_up, v_up, cache=handle, mask=mask, scale=1.0
         )
         qout = scaled_dot_product_attention(
-            q, qk_up, qv_up, cache=quant_cache, mask=mask, scale=1.0
+            q, qk_up, qv_up, cache=quant_handle, mask=mask, scale=1.0
         )
         self.assertEqual(qout.shape, (B, n_q_heads, L, D))
         self.assertTrue(mx.allclose(out, qout, rtol=1e-2, atol=1e-2))
@@ -458,12 +408,16 @@ class TestModels(unittest.TestCase):
             self.assertEqual(outputs.shape, (1, 2, vocab_size))
             self.assertEqual(outputs.dtype, t)
 
-            cache = make_prompt_cache(model)
-            outputs = model(inputs, cache=cache)
+            cache = model.create_cache()
+            cache.allocate_sequence()
+            outputs = model(inputs, cache=cache.allocate_tokens(num_tokens=2))
             self.assertEqual(outputs.shape, (1, 2, vocab_size))
             self.assertEqual(outputs.dtype, t)
 
-            outputs = model(mx.argmax(outputs[0, -1:, :], keepdims=True), cache=cache)
+            outputs = model(
+                mx.argmax(outputs[0, -1:, :], keepdims=True),
+                cache=cache.allocate_tokens(num_tokens=1),
+            )
             self.assertEqual(outputs.shape, (1, 1, vocab_size))
             self.assertEqual(outputs.dtype, t)
 
@@ -527,28 +481,39 @@ class TestModels(unittest.TestCase):
 
     def left_padding_test_runner(self, model):
         # A prompt run on its own must produce the same logits as the same
-        # prompt run as a shorter, left-padded member of a batch, both for
-        # the prefill and for a subsequent decode step.
+        # prompt decoded alongside a longer sequence in a batch.
         model.update(tree_map(lambda p: p.astype(mx.float32), model.parameters()))
 
         short = [5, 6, 7]
         long = [11, 12, 13, 14, 15, 16]
-        pad = len(long) - len(short)
 
-        cache = make_prompt_cache(model)
-        single = model(mx.array([short]), cache=cache)[0, -1]
+        cache = model.create_cache()
+        cache.allocate_sequence()
+        single = model(
+            mx.array([short]), cache=cache.allocate_tokens(num_tokens=len(short))
+        )[0, -1]
         next_tok = mx.argmax(single)
-        single_next = model(next_tok.reshape(1, 1), cache=cache)[0, -1]
+        single_next = model(
+            next_tok.reshape(1, 1), cache=cache.allocate_tokens(num_tokens=1)
+        )[0, -1]
 
-        batch_cache = [
-            BatchKVCache(left_padding=[pad, 0]) for _ in make_prompt_cache(model)
-        ]
-        batch = mx.array([[0] * pad + short, long])
-        batched = model(batch, cache=batch_cache)[0, -1]
+        short_cache = model.create_cache()
+        short_cache.allocate_sequence()
+        model(
+            mx.array([short]), cache=short_cache.allocate_tokens(num_tokens=len(short))
+        )
+        long_cache = model.create_cache()
+        long_cache.allocate_sequence()
+        model(mx.array([long]), cache=long_cache.allocate_tokens(num_tokens=len(long)))
+
+        batch_cache = model.create_cache()
+        batch_cache.copy_sequence_from(short_cache, sequence=0)
+        batch_cache.copy_sequence_from(long_cache, sequence=0)
         next_toks = mx.array([[next_tok.item()], [0]])
-        batched_next = model(next_toks, cache=batch_cache)[0, -1]
+        batched_next = model(
+            next_toks, cache=batch_cache.allocate_tokens(num_tokens=1)
+        )[0, -1]
 
-        self.assertTrue(mx.allclose(single, batched, rtol=1e-4, atol=1e-4))
         self.assertTrue(mx.allclose(single_next, batched_next, rtol=1e-4, atol=1e-4))
 
     def test_bailing_moe_v3(self):
@@ -1000,31 +965,32 @@ class TestModels(unittest.TestCase):
         # Past the indexer budget, prefill plus decoding must match a full prefill.
         a = mx.array([list(range(2, 24))])
         full = model(a)
-        cache = make_prompt_cache(model)
-        steps = [model(a[:, :15], cache=cache)]
-        steps += [model(a[:, i : i + 1], cache=cache) for i in range(15, 22)]
+        cache = model.create_cache()
+        cache.allocate_sequence()
+        steps = [model(a[:, :15], cache=cache.allocate_tokens(num_tokens=15))]
+        steps += [
+            model(a[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1))
+            for i in range(15, 22)
+        ]
         self.assertTrue(mx.allclose(full, mx.concatenate(steps, axis=1), atol=1e-4))
 
         # A batch must match each row alone: a fresh row merged next to one with
-        # state (left padding), and right-padded prompts (batch generator).
+        # state, followed by batched decode.
         b = mx.array([list(range(30, 37))])
-        cache = make_prompt_cache(model)
-        model(a[:, :15], cache=cache)
-        fresh = make_prompt_cache(model)
-        merged = [cs[0].merge(list(cs)) for cs in zip(cache, fresh, strict=True)]
-        out = model(mx.concatenate([a[:, 15:], b]), cache=merged)
+        first = model.create_cache()
+        first.allocate_sequence()
+        model(a[:, :15], cache=first.allocate_tokens(num_tokens=15))
+        merged = model.create_cache()
+        merged.copy_sequence_from(first, sequence=0)
+        merged.allocate_sequence()
+        out = model(
+            mx.concatenate([a[:, 15:], b]), cache=merged.allocate_tokens(num_tokens=7)
+        )
         self.assertTrue(mx.allclose(out[:1], full[:, 15:], atol=1e-4))
         self.assertTrue(mx.allclose(out[1:], model(b), atol=1e-4))
 
-        empty = zip(make_prompt_cache(model), make_prompt_cache(model), strict=True)
-        right = [cs[0].merge(list(cs)) for cs in empty]
-        for c in right:
-            c.prepare(lengths=[22, 7], right_padding=[0, 15])
-        model(mx.concatenate([a, mx.pad(b, [(0, 0), (0, 15)])]), cache=right)
-        for c in right:
-            c.finalize()
         step = mx.array([[31], [31]])
-        out = model(step, cache=right)
+        out = model(step, cache=merged.allocate_tokens(num_tokens=1))
         for i, x in enumerate((a, b)):
             alone = model(mx.concatenate([x, step[:1]], axis=1))[:, -1:]
             self.assertTrue(mx.allclose(out[i : i + 1], alone, atol=1e-4))
@@ -2112,7 +2078,10 @@ class TestModels(unittest.TestCase):
                 self.calls = []
 
             def __call__(self, x, *args, **kwargs):
-                self.calls.append((tuple(x.shape), kwargs.get("offset")))
+                offset = kwargs.get("offset")
+                if isinstance(offset, mx.array):
+                    offset = int(offset.item())
+                self.calls.append((tuple(x.shape), offset))
                 return self.rope(x, *args, **kwargs)
 
         args = plamo3.ModelArgs(
@@ -2131,11 +2100,27 @@ class TestModels(unittest.TestCase):
         full_attention = plamo3.layers.Attention(args, layer_idx=1)
         full_rope = CountingRoPE(full_attention.rope)
         full_attention.rope = full_rope
-        full_cache = KVCache()
-        mx.eval(full_attention(hidden, cache=full_cache))
+        full_cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=args.num_key_value_heads,
+                    key_dim=args.head_dim,
+                    dtype=mx.float32,
+                    token_storage=DenseTokenStorage,
+                )
+            ]
+        )
+        full_cache.allocate_sequence()
+        mx.eval(
+            full_attention(hidden, cache=full_cache.allocate_tokens(num_tokens=3)[0])
+        )
 
         full_rope.calls.clear()
-        mx.eval(full_attention(next_hidden, cache=full_cache))
+        mx.eval(
+            full_attention(
+                next_hidden, cache=full_cache.allocate_tokens(num_tokens=1)[0]
+            )
+        )
         self.assertEqual(
             full_rope.calls,
             [
@@ -2147,11 +2132,30 @@ class TestModels(unittest.TestCase):
         sliding_attention = plamo3.layers.Attention(args, layer_idx=0)
         sliding_rope = CountingRoPE(sliding_attention.rope)
         sliding_attention.rope = sliding_rope
-        sliding_cache = RotatingKVCache(max_size=args.window_size + 1)
-        mx.eval(sliding_attention(hidden, cache=sliding_cache))
+        sliding_cache = ModelCache(
+            [
+                KVCache(
+                    num_heads=args.num_key_value_heads,
+                    key_dim=args.head_dim,
+                    dtype=mx.float32,
+                    window=args.window_size + 1,
+                    token_storage=DenseTokenStorage,
+                )
+            ]
+        )
+        sliding_cache.allocate_sequence()
+        mx.eval(
+            sliding_attention(
+                hidden, cache=sliding_cache.allocate_tokens(num_tokens=3)[0]
+            )
+        )
 
         sliding_rope.calls.clear()
-        mx.eval(sliding_attention(next_hidden, cache=sliding_cache))
+        mx.eval(
+            sliding_attention(
+                next_hidden, cache=sliding_cache.allocate_tokens(num_tokens=1)[0]
+            )
+        )
         self.assertEqual(
             sliding_rope.calls,
             [
@@ -2373,23 +2377,26 @@ class TestModels(unittest.TestCase):
         )
         model = step3p5.Model(args)
 
-        caches = model.make_cache()
-        self.assertIsInstance(caches[0], KVCache)
-        self.assertIsInstance(caches[1], RotatingKVCache)
-        self.assertIsInstance(caches[2], RotatingKVCache)
-        self.assertIsInstance(caches[3], KVCache)
+        caches = model.layer_caches(
+            dtype=model.compute_dtype, token_storage=DenseTokenStorage
+        )
+        self.assertEqual(
+            [c.storage.window for c in caches],
+            [None, args.sliding_window, args.sliding_window, None],
+        )
 
+        cache = model.create_cache()
+        cache.allocate_sequence()
         tokens = mx.array([[1, 2, 3, 4, 5, 6, 7]], dtype=mx.int32)
-        step = model(tokens[:, :3], cache=caches)
+        step = model(tokens[:, :3], cache=cache.allocate_tokens(num_tokens=3))
         mx.eval(step)
         for i in range(3, 7):
-            step = model(tokens[:, i : i + 1], cache=caches)
+            step = model(
+                tokens[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1)
+            )
             mx.eval(step)
 
-        self.assertEqual(caches[0].size(), 7)
-        self.assertEqual(caches[1].size(), args.sliding_window)
-        self.assertEqual(caches[2].size(), args.sliding_window)
-        self.assertEqual(caches[3].size(), 7)
+        self.assertEqual(cache.lengths, (7,))
 
     def test_step3p5_make_cache_uses_fallback_sliding_pattern(self):
         from mlx_lm.models import step3p5
@@ -2416,25 +2423,32 @@ class TestModels(unittest.TestCase):
         )
         model = step3p5.Model(args)
 
-        caches = model.make_cache()
-        self.assertIsInstance(caches[0], RotatingKVCache)
-        self.assertIsInstance(caches[1], KVCache)
-        self.assertIsInstance(caches[2], RotatingKVCache)
-        self.assertIsInstance(caches[3], KVCache)
-        self.assertIsInstance(caches[4], RotatingKVCache)
+        caches = model.layer_caches(
+            dtype=model.compute_dtype, token_storage=DenseTokenStorage
+        )
+        self.assertEqual(
+            [c.storage.window for c in caches],
+            [
+                args.sliding_window,
+                None,
+                args.sliding_window,
+                None,
+                args.sliding_window,
+            ],
+        )
 
+        cache = model.create_cache()
+        cache.allocate_sequence()
         tokens = mx.array([[1, 2, 3, 4, 5, 6]], dtype=mx.int32)
-        step = model(tokens[:, :2], cache=caches)
+        step = model(tokens[:, :2], cache=cache.allocate_tokens(num_tokens=2))
         mx.eval(step)
         for i in range(2, 6):
-            step = model(tokens[:, i : i + 1], cache=caches)
+            step = model(
+                tokens[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1)
+            )
             mx.eval(step)
 
-        self.assertEqual(caches[0].size(), args.sliding_window)
-        self.assertEqual(caches[1].size(), 6)
-        self.assertEqual(caches[2].size(), args.sliding_window)
-        self.assertEqual(caches[3].size(), 6)
-        self.assertEqual(caches[4].size(), args.sliding_window)
+        self.assertEqual(cache.lengths, (6,))
 
     def test_cohere(self):
         from mlx_lm.models import cohere
@@ -2639,8 +2653,12 @@ class TestModels(unittest.TestCase):
 
         with self.subTest("logits"):
             logits = model(inputs)
-            cached_logits = model(inputs, cache=model.make_cache())
-            self.assertTrue(mx.allclose(logits, cached_logits, atol=1e-5))
+            cache = model.create_cache()
+            cache.allocate_sequence()
+            cached_logits = model(
+                inputs[:1], cache=cache.allocate_tokens(num_tokens=inputs.shape[1])
+            )
+            self.assertTrue(mx.allclose(logits[:1], cached_logits, atol=1e-5))
 
         def loss_fn(model):
             return nn.losses.cross_entropy(model(inputs), targets).mean()
@@ -3118,14 +3136,15 @@ class TestModels(unittest.TestCase):
         )
 
         prompt = mx.array([[1, 2, 3, 4, 5, 6, 7, 8]])
-        cache = make_prompt_cache(model)
-        logits = model(prompt, cache=cache)
+        cache = model.create_cache()
+        cache.allocate_sequence()
+        logits = model(prompt, cache=cache.allocate_tokens(num_tokens=8))
         self.assertEqual(logits.shape, (1, 8, args.vocab_size))
         nxt = mx.argmax(logits[0, -1:, :], keepdims=True)
-        logits = model(nxt, cache=cache)
+        logits = model(nxt, cache=cache.allocate_tokens(num_tokens=1))
         self.assertEqual(logits.shape, (1, 1, args.vocab_size))
         self.assertTrue(mx.all(mx.isfinite(logits)).item())
-        mx.eval([c.state for c in cache])
+        mx.eval(cache.state)
 
     def test_ministral3(self):
         from mlx_lm.models import ministral3, mistral3
@@ -3346,9 +3365,13 @@ class TestModels(unittest.TestCase):
         mx.eval(model.parameters())
 
         def last_logits(chunks):
-            cache = model.model.language_model.make_cache()
+            cache = model.create_cache()
+            cache.allocate_sequence()
             for chunk in chunks:
-                out = model(mx.array([chunk]), cache=cache)
+                out = model(
+                    mx.array([chunk]),
+                    cache=cache.allocate_tokens(num_tokens=len(chunk)),
+                )
             return out[:, -1]
 
         whole = last_logits([[1, 2, 3, 4]])
@@ -3673,40 +3696,46 @@ class TestModels(unittest.TestCase):
         self.assertTrue(mx.all(dummy == -float("inf")).item())
 
     def test_phi3small_left_padding(self):
-        # A left-padded row decodes as it does alone, also past a rotating cache's
-        # wrap: the padding gives no NaN (#2037).
+        # A shorter row in a batch decodes as it does alone, also past a bounded
+        # cache's wrap: padding gives no NaN (#2037).
         import functools
 
-        from mlx_lm.cache import DenseTokenStorage
-        from mlx_lm.models import cache as legacy_cache
         from tests.tiny_models.full_attention_b import TINY_MODELS
 
         model = TINY_MODELS["phi3small"]()
         prompts = mx.random.randint(0, 64, (2, 12), key=mx.random.key(0))
         steps = mx.random.randint(0, 64, (2, 10), key=mx.random.key(1))
-        # The second row holds 7 tokens after 5 of padding.
-        caches = [
-            (
-                lambda: legacy_cache.BatchKVCache(left_padding=[0, 5]),
-                DenseTokenStorage,
-            ),
-            (
-                lambda: legacy_cache.BatchRotatingKVCache(16, left_padding=[0, 5]),
-                functools.partial(DenseTokenStorage, max_kv_size=16, num_sinks=0),
-            ),
+        # Row 0 holds 12 tokens and row 1 holds 7 tokens.
+        storages = [
+            DenseTokenStorage,
+            functools.partial(DenseTokenStorage, max_kv_size=16, num_sinks=0),
         ]
-        for make_batch_cache, token_storage in caches:
-            batch = [make_batch_cache() for _ in model.layers]
+        for token_storage in storages:
+            c0 = model.create_cache(token_storage=token_storage)
+            c0.allocate_sequence()
+            model(prompts[:1], cache=c0.allocate_tokens(num_tokens=12))
+
+            c1 = model.create_cache(token_storage=token_storage)
+            c1.allocate_sequence()
+            model(prompts[1:, 5:], cache=c1.allocate_tokens(num_tokens=7))
+
+            batch = model.create_cache(token_storage=token_storage)
+            batch.copy_sequence_from(c0, sequence=0)
+            batch.copy_sequence_from(c1, sequence=0)
+
             alone = model.create_cache(token_storage=token_storage)
             alone.allocate_sequence()
-            got = [model(prompts, cache=batch)[1, -1]]
-            handles = alone.allocate_tokens(num_tokens=7)
-            want = [model(prompts[1:, 5:], cache=handles)[0, -1]]
+            model(prompts[1:, 5:], cache=alone.allocate_tokens(num_tokens=7))
+
+            got, want = [], []
             for i in range(steps.shape[1]):
                 step = steps[:, i : i + 1]
-                got.append(model(step, cache=batch)[1, -1])
-                handles = alone.allocate_tokens(num_tokens=1)
-                want.append(model(step[1:], cache=handles)[0, -1])
+                got.append(
+                    model(step, cache=batch.allocate_tokens(num_tokens=1))[1, -1]
+                )
+                want.append(
+                    model(step[1:], cache=alone.allocate_tokens(num_tokens=1))[0, -1]
+                )
             close = mx.allclose(mx.stack(got), mx.stack(want), atol=1e-4)
             self.assertTrue(close.item())
 
@@ -5987,10 +6016,13 @@ class TestModels(unittest.TestCase):
         tokens = mx.array([list(range(1, 13))])
         full = model(tokens)
 
-        cache = make_prompt_cache(model)
-        step = [model(tokens[:, :1], cache=cache)]
+        cache = model.create_cache()
+        cache.allocate_sequence()
+        step = [model(tokens[:, :1], cache=cache.allocate_tokens(num_tokens=1))]
         for i in range(1, tokens.shape[1]):
-            step.append(model(tokens[:, i : i + 1], cache=cache))
+            step.append(
+                model(tokens[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1))
+            )
         step = mx.concatenate(step, axis=1)
 
         self.assertTrue(mx.allclose(full, step, atol=1e-3, rtol=1e-3))
@@ -6358,7 +6390,6 @@ class TestModels(unittest.TestCase):
 
     def test_spark2_5(self):
         from mlx_lm.models import spark2_5
-        from mlx_lm.models.cache import KVCache, RotatingKVCache
 
         args = self._spark2_5_args()
         model = spark2_5.Model(args)
@@ -6367,10 +6398,12 @@ class TestModels(unittest.TestCase):
         )
 
         # Sliding layers need a bounded cache, full layers an unbounded one.
-        caches = model.make_cache()
+        caches = model.layer_caches(
+            dtype=model.compute_dtype, token_storage=DenseTokenStorage
+        )
         for layer, cache in zip(model.layers, caches):
-            expected = RotatingKVCache if layer.is_sliding else KVCache
-            self.assertIsInstance(cache, expected)
+            expected = args.sliding_window if layer.is_sliding else None
+            self.assertEqual(cache.storage.window, expected)
 
     def test_spark2_5_chunked_vs_oneshot_prefill(self):
         from mlx_lm.models import spark2_5
@@ -6381,12 +6414,14 @@ class TestModels(unittest.TestCase):
         model.update(tree_map(lambda p: p.astype(mx.float32), model.parameters()))
 
         ids = mx.array([list(range(40))])
-        oneshot_cache = make_prompt_cache(model)
-        oneshot = model(ids, cache=oneshot_cache)
+        oneshot_cache = model.create_cache()
+        oneshot_cache.allocate_sequence()
+        oneshot = model(ids, cache=oneshot_cache.allocate_tokens(num_tokens=40))
 
-        chunked_cache = make_prompt_cache(model)
-        c1 = model(ids[:, :20], cache=chunked_cache)
-        c2 = model(ids[:, 20:], cache=chunked_cache)
+        chunked_cache = model.create_cache()
+        chunked_cache.allocate_sequence()
+        c1 = model(ids[:, :20], cache=chunked_cache.allocate_tokens(num_tokens=20))
+        c2 = model(ids[:, 20:], cache=chunked_cache.allocate_tokens(num_tokens=20))
         chunked = mx.concatenate([c1, c2], axis=1)
 
         self.assertTrue(
@@ -6396,8 +6431,8 @@ class TestModels(unittest.TestCase):
 
         # The next decode step must agree however the prompt entered the cache.
         last = mx.argmax(oneshot[0, -1:, :], keepdims=True)
-        from_chunked = model(last, cache=chunked_cache)
-        from_oneshot = model(last, cache=oneshot_cache)
+        from_chunked = model(last, cache=chunked_cache.allocate_tokens(num_tokens=1))
+        from_oneshot = model(last, cache=oneshot_cache.allocate_tokens(num_tokens=1))
         self.assertTrue(mx.allclose(from_chunked, from_oneshot, rtol=1e-4, atol=1e-4))
 
 

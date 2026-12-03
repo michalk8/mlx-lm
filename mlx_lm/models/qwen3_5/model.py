@@ -9,7 +9,6 @@ from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.distributed import PipelineMixin, gather_last_axis
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.qwen3_5 import checkpoint
 from mlx_lm.models.qwen3_5.config import ModelArgs, TextModelArgs
@@ -284,9 +283,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.language_model.pipeline_layers
-
-    def make_cache(self):
-        return [
-            legacy_cache.ArraysCache(size=2) if l.is_linear else legacy_cache.KVCache()
-            for l in self.layers
-        ]

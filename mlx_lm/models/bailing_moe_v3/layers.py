@@ -18,7 +18,6 @@ from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
 from mlx_lm.layers.rope import apply_yarn_mscale, initialize_rope
 from mlx_lm.models.bailing_moe_v3.config import ModelArgs
-from mlx_lm.models.cache import ArraysCache
 
 __all__ = [
     "BailingDecoderLayer",
@@ -159,7 +158,7 @@ class BailingKDA(nn.Module):
         self,
         x: mx.array,
         conv: nn.Conv1d,
-        cache: ArraysCache | None,
+        cache: StateCacheHandle | None,
         cache_index: int,
         mask: mx.array | None,
     ) -> mx.array:

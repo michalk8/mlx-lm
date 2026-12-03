@@ -9,7 +9,6 @@ import mlx.nn as nn
 from mlx_lm.layers import attention
 from mlx_lm.models import deepseek_v32 as D
 from mlx_lm.models import glm_moe_dsa as G
-from mlx_lm.models.cache import make_prompt_cache
 
 GLM_CONFIG = {
     "model_type": "glm_moe_dsa",
@@ -74,10 +73,14 @@ class _SparsePrefillTests:
         mx.set_default_device(self._device)
 
     def _prefill(self, model, tokens, chunk):
-        cache = make_prompt_cache(model)
+        cache = model.create_cache()
+        cache.allocate_sequences(num_sequences=tokens.shape[0])
         outs = []
         for s in range(0, tokens.shape[1], chunk):
-            outs.append(model(tokens[:, s : s + chunk], cache=cache))
+            part = tokens[:, s : s + chunk]
+            outs.append(
+                model(part, cache=cache.allocate_tokens(num_tokens=part.shape[1]))
+            )
         return mx.concatenate(outs, axis=1)
 
     def test_default_is_on(self):
@@ -185,11 +188,13 @@ class _SparsePrefillTests:
         for layer in model.model.layers:
             layer.self_attn.sparse_prefill = True
             layer.self_attn.sparse_prefill_min_context = 0
-        cache = make_prompt_cache(model)
+        cache = model.create_cache()
+        cache.allocate_sequence()
         tokens = mx.random.randint(0, 256, (1, 150))
         for s in range(0, 150, 64):
-            mx.eval(model(tokens[:, s : s + 64], cache=cache))
-        out = model(mx.array([[5]]), cache=cache)
+            part = tokens[:, s : s + 64]
+            mx.eval(model(part, cache=cache.allocate_tokens(num_tokens=part.shape[1])))
+        out = model(mx.array([[5]]), cache=cache.allocate_tokens(num_tokens=1))
         mx.eval(out)
         self.assertEqual(out.shape, (1, 1, 256))
 

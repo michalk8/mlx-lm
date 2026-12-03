@@ -6,7 +6,6 @@ import mlx.nn as nn
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.recurrent import create_ssm_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.lfm2_moe import checkpoint
 from mlx_lm.models.lfm2_moe.config import ModelArgs
@@ -104,13 +103,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return [
-            (
-                legacy_cache.KVCache()
-                if l.is_attention_layer
-                else legacy_cache.ArraysCache(size=1)
-            )
-            for l in self.layers
-        ]

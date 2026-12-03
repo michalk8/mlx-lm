@@ -8,7 +8,6 @@ import mlx.nn as nn
 from mlx_lm.cache import KVCacheHandle, ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
-from mlx_lm.models.cache import ChunkedKVCache, KVCache
 from mlx_lm.models.llama4 import checkpoint
 from mlx_lm.models.llama4.config import ModelArgs, TextArgs
 from mlx_lm.models.llama4.layers import TransformerBlock
@@ -110,13 +109,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.language_model.layers
-
-    def make_cache(self):
-        chunk_size = self.args.text.attention_chunk_size
-        caches = []
-        for i in range(len(self.layers)):
-            if (i + 1) % 4 != 0:
-                caches.append(ChunkedKVCache(chunk_size))
-            else:
-                caches.append(KVCache())
-        return caches

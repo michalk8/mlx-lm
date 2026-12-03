@@ -25,7 +25,6 @@ from mlx_lm.layers.attention import (
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.rope import initialize_rope
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.deepseek_v32.config import ModelArgs
 
 __all__ = [
@@ -242,7 +241,7 @@ class DeepseekV32Attention(nn.Module):
             and L > 1
             and kv_latent.shape[2] >= min_context(self, q_pe, kv_latent, k_pe)
         )
-        index_cache = legacy_cache.key_cache_handle(cache[1])
+        index_cache = cache[1]
         if sparse:
             topk_indices = blocked_topk(self.indexer, x, qr, mask, index_cache)
         else:

@@ -1,13 +1,12 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Any, List
+from typing import List
 
 import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.baichuan_m1 import checkpoint
 from mlx_lm.models.baichuan_m1.config import ModelArgs
 from mlx_lm.models.baichuan_m1.layers import DecoderLayer
@@ -88,17 +87,3 @@ class Model(BaseModel):
     @property
     def layers(self) -> List[nn.Module]:
         return self.model.layers
-
-    def make_cache(self) -> List[Any]:
-        caches = []
-        for i in range(len(self.model.layers)):
-            is_swa = i in self.config.sliding_window_layers
-            conv_cache = legacy_cache.ArraysCache(size=2)
-            if is_swa:
-                kv_cache = legacy_cache.RotatingKVCache(
-                    max_size=self.config.sliding_window
-                )
-            else:
-                kv_cache = legacy_cache.KVCache()
-            caches.append(legacy_cache.CacheList(conv_cache, kv_cache))
-        return caches

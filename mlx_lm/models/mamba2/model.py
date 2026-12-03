@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.mamba2 import checkpoint
 from mlx_lm.models.mamba2.config import ModelArgs
@@ -46,8 +45,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.backbone.layers
-
-    def make_cache(self, batch_size: int = 1) -> list[legacy_cache.ArraysCache]:
-        return [
-            legacy_cache.ArraysCache(size=2) for _ in range(self.args.num_hidden_layers)
-        ]

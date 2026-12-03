@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.models import cache as legacy_cache
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.nemotron_nas import checkpoint
 from mlx_lm.models.nemotron_nas.config import ModelArgs
@@ -82,9 +81,6 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.layers
-
-    def make_cache(self):
-        return [legacy_cache.KVCache() for layer in self.layers if layer.has_attention]
 
     def layer_caches(
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory

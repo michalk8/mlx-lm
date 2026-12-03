@@ -6,6 +6,7 @@ import importlib
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from typing import List
 from unittest import mock
 
@@ -16,6 +17,7 @@ from mlx_lm.cache import DenseTokenStorage, ModelCache, PrefixCache, QuantizedEn
 from mlx_lm.generate import (
     GenerationResponse,
     StopSequences,
+    TextStateMachine,
     batch_generate,
     generate,
     generate_step,
@@ -727,6 +729,132 @@ class TestGenerate(unittest.TestCase):
             argv = ["generate", "--prompt-cache-file", file_name, "--max-kv-size", "16"]
             with mock.patch("sys.argv", argv), self.assertRaises(ValueError):
                 generate_module.main()
+
+
+TOOL_CALLS = {
+    "normal": [("<tool_call>", "tool")],
+    "tool": [("</tool_call>", "normal")],
+}
+
+
+class TestTextStateMachine(unittest.TestCase):
+    """Test the TextStateMachine buffering and stripping behavior."""
+
+    def test_strips_control_sequences(self):
+        reader = TextStateMachine(TOOL_CALLS).reader()
+        self.assertEqual(
+            reader.feed("hi <tool_call>a</tool_call><tool_call>b</tool_call> bye"),
+            TextStateMachine.Delta(content="hi  bye", tool_calls=("a", "b")),
+        )
+
+    def test_finish_releases_held_text(self):
+        # "</" can start "</tool_call>".
+        reader = TextStateMachine(TOOL_CALLS).reader()
+        reader.feed("<tool_call>body</")
+        self.assertEqual(
+            reader.finish(), TextStateMachine.Delta(tool_calls=("body</",))
+        )
+
+    def test_empty_tool_calls_are_dropped(self):
+        reader = TextStateMachine(TOOL_CALLS).reader()
+        self.assertEqual(
+            reader.feed("a<tool_call></tool_call>b<tool_call>\n"),
+            TextStateMachine.Delta(content="ab"),
+        )
+        self.assertEqual(reader.finish(), TextStateMachine.Delta())
+
+    def test_holds_only_what_can_start_a_marker(self):
+        reader = TextStateMachine(TOOL_CALLS).reader()
+        self.assertEqual(reader.feed("a <<"), TextStateMachine.Delta(content="a <"))
+
+    def test_held_text_is_read_once(self):
+        # A marker split over two chunks.
+        reader = TextStateMachine({"normal": [("##", "normal")]}).reader()
+        self.assertEqual(reader.feed("a #"), TextStateMachine.Delta(content="a "))
+        self.assertEqual(reader.feed("# b"), TextStateMachine.Delta(content=" b"))
+
+    def test_held_text_keeps_its_state(self):
+        sm = TextStateMachine({**TOOL_CALLS, "reasoning": [("</think>", "normal")]})
+        reader = sm.reader(state="reasoning")
+        self.assertEqual(
+            reader.feed("hmm</think>Hi <"),
+            TextStateMachine.Delta(content="Hi ", reasoning="hmm"),
+        )
+        self.assertEqual(
+            reader.feed("<tool_call>{}"), TextStateMachine.Delta(content="<")
+        )
+
+    def test_tool_call_inside_reasoning(self):
+        tokenizer = SimpleNamespace(
+            has_thinking=True,
+            think_start="<think>",
+            think_end="</think>",
+            has_tool_calling=True,
+            tool_call_start="<tool_call>",
+            tool_call_end="</tool_call>",
+            structural_markers=(),
+            response_transitions={},
+        )
+        reader = TextStateMachine.from_tokenizer(tokenizer).reader(state="reasoning")
+        self.assertEqual(
+            reader.feed("a<tool_call>b</tool_call>c</think>d"),
+            TextStateMachine.Delta(content="d", reasoning="ac", tool_calls=("b",)),
+        )
+        # Without tool calls, the markers stay text.
+        sm = TextStateMachine.from_tokenizer(tokenizer, tool_calls=False)
+        call = "<tool_call>b</tool_call>"
+        self.assertEqual(
+            sm.reader(state="reasoning").feed(f"a{call}</think>c{call}"),
+            TextStateMachine.Delta(content="c" + call, reasoning="a" + call),
+        )
+
+    def test_tool_call_without_end_marker(self):
+        tokenizer = SimpleNamespace(
+            has_thinking=False,
+            has_tool_calling=True,
+            tool_call_start="[TOOL_CALLS]",
+            tool_call_end="",
+            structural_markers=(),
+            response_transitions={},
+        )
+        reader = TextStateMachine.from_tokenizer(tokenizer).reader()
+        self.assertEqual(
+            reader.feed("hello[TOOL_CALLS]body"),
+            TextStateMachine.Delta(content="hello"),
+        )
+        self.assertEqual(reader.finish(), TextStateMachine.Delta(tool_calls=("body",)))
+
+    def test_deltas_add(self):
+        a = TextStateMachine.Delta(content="a", tool_calls=("x",))
+        b = TextStateMachine.Delta(reasoning="r", tool_calls=("y",))
+        self.assertEqual(
+            a + b,
+            TextStateMachine.Delta(content="a", reasoning="r", tool_calls=("x", "y")),
+        )
+
+    def test_unknown_state_raises(self):
+        with self.assertRaises(ValueError):
+            TextStateMachine({"normal": [("<x>", "other")]})
+        with self.assertRaises(ValueError):
+            TextStateMachine({}).reader(state="other")
+
+    def test_stop_word(self):
+        reader = TextStateMachine.from_stop_words(["end", "##"]).reader()
+        self.assertEqual(reader.feed("a #"), TextStateMachine.Delta(content="a "))
+        self.assertIsNone(reader.stop_word)
+        self.assertEqual(reader.feed("# end"), TextStateMachine.Delta())
+        self.assertEqual((reader.stopped, reader.stop_word), (True, "##"))
+
+    def test_newlines_after_a_block(self):
+        transitions = {**TOOL_CALLS, "reasoning": [("</think>", "normal")]}
+        sm = TextStateMachine({**transitions, "header": [("|", "normal")]})
+        text = "a</think>\n\nb\n<tool_call>c</tool_call>\nd"
+        self.assertEqual(
+            sm.reader(state="reasoning").feed(text),
+            TextStateMachine.Delta(content="b\nd", reasoning="a", tool_calls=("c",)),
+        )
+        # A header is not a block.
+        self.assertEqual(sm.reader(state="header").feed("h|\nb").content, "\nb")
 
 
 if __name__ == "__main__":

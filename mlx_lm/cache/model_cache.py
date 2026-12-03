@@ -101,7 +101,13 @@ class ModelCache:
         for target in targets:
             if not 0 <= target < self.num_sequences:
                 raise ValueError(f"The cache has no sequence {target}.")
-        self._write(targets, self._read_copies(source, sequences))
+        if not targets:
+            return
+
+        copies = self._read_copies(source, sequences)
+        for parts, length, most in copies:
+            self._check_contents(parts, length=length, longest=most)
+        self._write_sequences(targets, copies)
 
     def read_sequence(self, sequence: int) -> tuple[Any, ...]:
         """What each storage keeps of ``sequence``."""
@@ -293,6 +299,16 @@ class ModelCache:
             self._check_contents(parts, length=length, longest=most)
 
         targets = self.allocate_sequences(num_sequences=len(copies))
+        self._write_sequences(targets, copies)
+        return targets
+
+    def _write_sequences(
+        self,
+        targets: Sequence[int],
+        copies: Sequence[tuple[Sequence[Any], int, int]],
+    ) -> None:
+        """Write checked ``copies`` into ``targets``; a failed write frees the
+        targets."""
         try:
             for target, (parts, length, most) in zip(targets, copies, strict=True):
                 for storage, part in zip(self._storages, parts, strict=True):
@@ -312,4 +328,3 @@ class ModelCache:
         # Evaluated so as not to keep the source alive; asynchronously so as not to
         # wait for the queued work.
         mx.async_eval(self.state)
-        return targets

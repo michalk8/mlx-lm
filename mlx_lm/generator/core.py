@@ -78,14 +78,16 @@ class Generator:
             raise ValueError(
                 f"prefill_step_size must be at least 1, not {prefill_step_size}."
             )
-        if prefix_cache is not None:
-            if keep_kind is None:
-                keep_kind = prefix_cache.kinds[0]
-            elif keep_kind not in prefix_cache.kinds:
-                raise ValueError(
-                    f"The prefix cache must accept {keep_kind!r}, not only "
-                    f"{prefix_cache.kinds}."
-                )
+        if prefix_cache is None:
+            if keep_kind is not None:
+                raise ValueError("keep_kind needs a prefix_cache.")
+        elif keep_kind is None:
+            keep_kind = prefix_cache.kinds[0]
+        elif keep_kind not in prefix_cache.kinds:
+            raise ValueError(
+                f"The prefix cache must accept {keep_kind!r}, not only "
+                f"{prefix_cache.kinds}."
+            )
 
         self._model = model
         self._token_storage = token_storage
@@ -246,13 +248,8 @@ class Generator:
     def _validate_checkpoints(
         self, checkpoints: Sequence[tuple[int, str]], prompt_length: int
     ) -> dict[int, str]:
-        if self._prefix_cache is None:
-            return {}
-
-        kinds = self._prefix_cache.kinds
-        validated = {}
         previous = 0
-        for position, kind in checkpoints:
+        for position, _ in checkpoints:
             if not 0 < position < prompt_length:
                 raise ValueError(
                     f"Checkpoint at {position} must fall inside a prompt of "
@@ -260,10 +257,16 @@ class Generator:
                 )
             if position <= previous:
                 raise ValueError("Checkpoint positions must strictly increase.")
+            previous = position
+        if self._prefix_cache is None:
+            return {}
+
+        kinds = self._prefix_cache.kinds
+        validated = {}
+        for position, kind in checkpoints:
             if kind not in kinds:
                 raise ValueError(f"Kinds are {kinds}, not {kind!r}.")
             validated[position] = str(kind)
-            previous = position
         return validated
 
     def _remove_one(self, handle: int, *, keep: bool) -> None:
@@ -380,7 +383,7 @@ class Generator:
             prompt_end = len(sequence.tokens) - 1
 
             # On a 100% prefix hit (or 1-token prompt) with no freed slot to
-            # reuse, restore straight into the decode cache to skip a copy.
+            # reuse, restore straight into the decode cache once there is one.
             if not has_freed and self._try_direct_join(handle, sequence, prompt_end):
                 cached[handle] = sequence.num_cached
                 continue
@@ -404,9 +407,13 @@ class Generator:
             index = cache.allocate_sequence()
             num_cached = 0
         else:
-            if self._prefix_cache is None or len(self._prefix_cache) == 0:
+            if (
+                self._decode_cache is None
+                or self._prefix_cache is None
+                or len(self._prefix_cache) == 0
+            ):
                 return False
-            cache = self._ensure_decode_cache()
+            cache = self._decode_cache
             prefix = sequence.tokens[:-1]
             if self._prefix_cache.match_length(prefix, cache=cache) != prompt_end:
                 return False
@@ -477,9 +484,16 @@ class Generator:
         for handle in joining:
             self._prepare_for_decode(self._sequences[handle])
 
-        reused = min(len(freed_indices), len(joining))
+        # Order longest first so the decode cache grows at most once.
+        ordered = sorted(
+            joining,
+            key=lambda handle: self._sequences[handle].cache.lengths[0],
+            reverse=True,
+        )
+
+        reused = min(len(freed_indices), len(ordered))
         if reused:
-            self._place_sequences(freed_indices[:reused], joining[:reused])
+            self._place_sequences(freed_indices[:reused], ordered[:reused])
 
         extra_freed = freed_indices[reused:]
         if extra_freed:
@@ -490,7 +504,7 @@ class Generator:
                 for handle, index in self._decode_index.items()
             }
 
-        extra_joining = joining[reused:]
+        extra_joining = ordered[reused:]
         if not extra_joining:
             return
 
@@ -504,15 +518,9 @@ class Generator:
             self._decode_index[handle] = 0
             return
 
-        # Order longest first so the decode cache grows at most once.
-        ordered = sorted(
-            extra_joining,
-            key=lambda handle: self._sequences[handle].cache.lengths[0],
-            reverse=True,
-        )
         decode_cache = self._ensure_decode_cache()
-        targets = decode_cache.allocate_sequences(num_sequences=len(ordered))
-        self._place_sequences(targets, ordered)
+        targets = decode_cache.allocate_sequences(num_sequences=len(extra_joining))
+        self._place_sequences(targets, extra_joining)
 
     def _place_sequences(self, targets: Sequence[int], handles: Sequence[int]) -> None:
         for index, handle in zip(targets, handles, strict=True):

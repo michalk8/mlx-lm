@@ -473,11 +473,13 @@ class _Worker:
         distributed.sync_seed(self._group)
         vocab_size = _probe_model(self._model)
 
-        prefix_cache = PrefixCache(
-            max_sequences=self._config.prompt_cache_size,
-            max_bytes=self._config.prompt_cache_bytes,
-            group=self._group,
-        )
+        prefix_cache = None
+        if self._config.prompt_cache_size > 0 and self._config.prompt_cache_bytes > 0:
+            prefix_cache = PrefixCache(
+                max_sequences=self._config.prompt_cache_size,
+                max_bytes=self._config.prompt_cache_bytes,
+                group=self._group,
+            )
         self._generator = generator.Generator(
             self._model,
             decode_concurrency=self._config.decode_concurrency,
@@ -507,16 +509,15 @@ class _Worker:
 
     def shut_down(self, status: EngineStatus) -> _StepEvents:
         """End the requests that are left, and free the memory; return the events."""
-        for command in self._take_queued_commands():
-            if isinstance(command, _Submit):
-                self._generations[command.handle] = self._new_generation(command)
-
-        for generation in list(self._generations.values()):
-            failure = protocol.FailedEvent(error=errors.UnavailableError(status))
-            self._finish(generation, event=failure)
-
-        # The caller can keep the engine after close.
-        self._free_generator()
+        try:
+            # Queued submits stay in Engine._open and get FailedEvent there.
+            self._take_queued_commands()
+            for generation in list(self._generations.values()):
+                failure = protocol.FailedEvent(error=errors.UnavailableError(status))
+                self._finish(generation, event=failure)
+        finally:
+            # The caller can keep the engine after close.
+            self._free_generator()
         return self._take_events()
 
     @property

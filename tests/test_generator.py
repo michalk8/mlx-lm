@@ -10,6 +10,7 @@ from mlx_lm.cache import ModelCache, PrefixCache, make_token_storage
 from mlx_lm.generate import generate_step
 from mlx_lm.generator import Generator, TokenLogprob
 from mlx_lm.models import deepseek_v41, llama, qwen3_next
+from tests.test_cache import tiny_llama
 
 
 def _tiny_llama() -> llama.Model:
@@ -259,6 +260,68 @@ class TestGenerator(unittest.TestCase):
             self.assertEqual(generator.nbytes, 0)
             self.assertEqual(generator.step().new_tokens, ())
 
+    def test_sliding_window_checkpoints_and_restore(self) -> None:
+        mx.random.seed(0)
+        model = tiny_llama(sliding_window=4)
+        mx.eval(model.parameters())
+
+        store = PrefixCache()
+        system = [1, 2, 3, 4, 5, 6, 7, 8]
+        first_prompt = system + [10, 11, 12, 13]
+        second_prompt = system + [20, 21, 22, 23]
+        with Generator(model, prefix_cache=store, prefill_step_size=5) as generator:
+            generator.add(
+                1, tokens=first_prompt, max_tokens=3, checkpoints=[(8, "system")]
+            )
+            first_outputs, _ = _run_until(generator, {1: 3})
+            generator.add(2, tokens=second_prompt, max_tokens=3)
+            second_outputs, second_cached = _run_until(generator, {2: 3})
+
+        self.assertEqual(second_cached[2], 8)
+        for prompt, got in (
+            (first_prompt, first_outputs[1]),
+            (second_prompt, second_outputs[2]),
+        ):
+            reference = [t for t, _ in _reference_tokens(model, prompt, 3)]
+            self.assertEqual([t for t, _ in got], reference)
+
+    def test_remove_mid_batch_and_followup_prefix_hit(self) -> None:
+        store = PrefixCache()
+        first_prompt = [1, 2, 3, 4, 5, 6]
+        second_prompt = [7, 8, 9, 10, 11, 12]
+        third_prompt = [13, 14, 15, 16, 17, 18]
+        with Generator(self.llama, prefix_cache=store) as generator:
+            generator.add(1, tokens=first_prompt, max_tokens=5)
+            generator.add(2, tokens=second_prompt, max_tokens=5)
+            generator.add(3, tokens=third_prompt, max_tokens=5)
+            generator.step()
+
+            outputs = {1: [], 2: [], 3: []}
+            for _ in range(2):
+                for item in generator.step().new_tokens:
+                    outputs[item.handle].extend(item.tokens)
+            # Removing handle 1 moves handle 3 into its slot.
+            generator.remove([1], keep=True)
+
+            while len(generator) > 0:
+                for item in generator.step().new_tokens:
+                    self.assertNotEqual(item.handle, 1)
+                    outputs[item.handle].extend(item.tokens)
+
+            for handle, prompt in ((2, second_prompt), (3, third_prompt)):
+                reference = [t for t, _ in _reference_tokens(self.llama, prompt, 5)]
+                self.assertEqual(outputs[handle], reference)
+
+            # A follow-up turn reuses both the prompt and handle 1's kept tokens.
+            followup = first_prompt + outputs[1] + [25, 26]
+            generator.add(4, tokens=followup, max_tokens=3)
+            followup_outputs, followup_cached = _run_until(generator, {4: 3})
+            self.assertEqual(followup_cached[4], len(first_prompt) + len(outputs[1]))
+            followup_reference = [
+                t for t, _ in _reference_tokens(self.llama, followup, 3)
+            ]
+            self.assertEqual([t for t, _ in followup_outputs[4]], followup_reference)
+
     def test_max_tokens_stops_without_extra_decode(self) -> None:
         store = PrefixCache()
         prompt = [1, 2, 3, 4, 5]
@@ -382,11 +445,24 @@ class TestGenerator(unittest.TestCase):
         with self.assertRaises(ValueError):
             Generator(self.llama, prefill_step_size=0)
         with self.assertRaises(ValueError):
+            Generator(self.llama, keep_kind="assistant")
+        with self.assertRaises(ValueError):
             Generator(
                 self.llama,
                 prefix_cache=PrefixCache(eviction_order=("user", "system")),
                 keep_kind="assistant",
             )
+        with Generator(self.llama) as no_cache:
+            for checkpoints in (
+                [(0, "system")],
+                [(4, "system")],
+                [(2, "system"), (2, "user")],
+            ):
+                with (
+                    self.subTest(checkpoints=checkpoints),
+                    self.assertRaises(ValueError),
+                ):
+                    no_cache.add(0, tokens=[1, 2, 3, 4], checkpoints=checkpoints)
 
         with (
             mock.patch(

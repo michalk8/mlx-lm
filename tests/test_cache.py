@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from collections.abc import Callable, Mapping, Sequence
+from unittest import mock
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -700,6 +701,49 @@ class TestCache(unittest.TestCase):
         with self.assertRaises(ValueError):
             cache.replace_sequences((1,), source=states, sequences=(0,))
         self.assertEqual(cache.num_sequences, 2)
+
+    def test_replace_sequences_edge_cases(self):
+        def one_layer() -> tuple[ModelCache, KVCache]:
+            layer = KVCache(
+                num_heads=1,
+                key_dim=4,
+                dtype=mx.float32,
+                token_storage=DenseTokenStorage,
+            )
+            cache = ModelCache([layer])
+            cache.allocate_sequences(num_sequences=2)
+            return cache, layer
+
+        cache, _ = one_layer()
+        source, _ = one_layer()
+
+        # Empty targets is a no-op; self-swap exchanges sequences cleanly.
+        cache.replace_sequences((), source=cache, sequences=())
+        self.assertEqual(cache.num_sequences, 2)
+
+        (write_handle,) = cache.allocate_tokens(num_tokens=2)
+        keys = mx.stack([mx.ones((1, 2, 4)), mx.full((1, 2, 4), 2.0)])
+        write_handle.update_and_fetch(keys, keys)
+        cache.replace_sequences((0, 1), source=cache, sequences=(1, 0))
+        (read_handle,) = cache.allocate_tokens(num_tokens=1)
+        got, _ = read_handle.update_and_fetch(
+            mx.zeros((2, 1, 1, 4)), mx.zeros((2, 1, 1, 4))
+        )
+        self.assertTrue(mx.array_equal(got[0][0, :, :2], keys[1]))
+        self.assertTrue(mx.array_equal(got[0][1, :, :2], keys[0]))
+
+        # A write failure after checks frees the targets.
+        broken, broken_layer = one_layer()
+        with (
+            mock.patch.object(
+                broken_layer.storage,
+                "write_sequence",
+                side_effect=RuntimeError("write boom"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "write boom"),
+        ):
+            broken.replace_sequences((0,), source=source, sequences=(0,))
+        self.assertEqual(broken.num_sequences, 1)
 
     def test_layer_with_two_caches(self):
         attention = KVCache(
@@ -1995,7 +2039,7 @@ class TestPrefixCache(unittest.TestCase):
         # As written until 6 tokens, then 8 bits: restored in 8 bits, exactly.
         q8 = QuantizedEncoding(bits=8, group_size=32)
         token_storage = functools.partial(
-            DenseTokenStorage, encoding_policy=EncodingPolicy(q8, from_length=6)
+            DenseTokenStorage, encoding_policy=LengthEncodingPolicy(q8, from_length=6)
         )
         model = self.quantizable_llama
         prompt = list(range(3, 14))
@@ -2024,7 +2068,9 @@ class TestPrefixCache(unittest.TestCase):
                 store.keep(prompt, cache=cache, sequence=sequence)
         for arguments in (
             {"max_sequences": -1},
+            {"max_sequences": 0},
             {"max_bytes": -1},
+            {"max_bytes": 0},
             {"eviction_order": ()},
         ):
             with self.subTest(**arguments), self.assertRaises(ValueError):

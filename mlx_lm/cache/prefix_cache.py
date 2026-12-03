@@ -32,12 +32,16 @@ class PrefixCache:
         eviction_order: Sequence[str] = ("assistant", "user", "system"),
         group: mx.distributed.Group | None = None,
     ):
-        if max_sequences < 0:
+        if max_sequences < 1:
             raise ValueError(
-                f"max_sequences can't be negative, but is {max_sequences}."
+                f"max_sequences must be at least 1, not {max_sequences}; "
+                "pass prefix_cache=None to keep nothing."
             )
-        if max_bytes is not None and max_bytes < 0:
-            raise ValueError(f"max_bytes can't be negative, but is {max_bytes}.")
+        if max_bytes is not None and max_bytes < 1:
+            raise ValueError(
+                f"max_bytes must be at least 1, not {max_bytes}; "
+                "pass prefix_cache=None to keep nothing."
+            )
         if not eviction_order:
             raise ValueError("eviction_order can't be empty.")
         self._max_sequences = max_sequences
@@ -112,7 +116,7 @@ class PrefixCache:
             )
         if kind not in kinds:
             raise ValueError(f"Kinds are {kinds}, not {kind!r}.")
-        if not tokens or self._max_sequences == 0:
+        if not tokens:
             return
 
         contents = cache.read_sequence(sequence)

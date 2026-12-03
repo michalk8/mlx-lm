@@ -3,6 +3,7 @@
 import collections
 import dataclasses
 from collections.abc import Mapping, Sequence
+from typing import Self
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -16,10 +17,19 @@ from mlx_lm.cache import (
 )
 from mlx_lm.generator import sampling
 
-__all__ = ["Generator", "NewTokens", "Step"]
+__all__ = ["Generator", "NewTokens", "Step", "TokenLogprob"]
 
 # Periodically release unused MLX allocator buffers during non-stop decode.
 _CLEAR_CACHE_INTERVAL = 512
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class TokenLogprob:
+    """The log probability of a token, and the most likely tokens with theirs."""
+
+    token: int
+    logprob: float
+    top: tuple[tuple[int, float], ...]
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -28,7 +38,7 @@ class NewTokens:
 
     handle: int
     tokens: tuple[int, ...]
-    logprobs: tuple[sampling.TokenLogprob, ...] = ()
+    logprobs: tuple[TokenLogprob, ...] = ()
     # True once the sequence hit max_tokens and left the generator.
     done: bool = False
 
@@ -160,14 +170,14 @@ class Generator:
         """End live sequences; ignore already-ended handles. With ``keep``,
         store what their caches hold in the prefix cache."""
         self._check_open()
-        for handle in dict.fromkeys(handles):
+        for handle in handles:
             if handle in self._sequences:
                 self._remove_one(handle, keep=keep)
 
         # Free memory and keep in prefix cache right away if nothing is decoding.
         if not self._decode_index:
             freed_indices = self._keep_freed()
-            if freed_indices and self._decode_cache is not None:
+            if freed_indices:
                 self._decode_cache.free_sequences(freed_indices)
             self._pending = None
             self._cancelled.clear()
@@ -192,7 +202,7 @@ class Generator:
                 mx.set_wired_limit(self._old_wired_limit)
                 self._old_wired_limit = None
 
-    def __enter__(self) -> "Generator":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
@@ -235,12 +245,12 @@ class Generator:
 
     def _validate_checkpoints(
         self, checkpoints: Sequence[tuple[int, str]], prompt_length: int
-    ) -> tuple[tuple[int, str], ...]:
+    ) -> dict[int, str]:
         if self._prefix_cache is None:
-            return ()
+            return {}
 
         kinds = self._prefix_cache.kinds
-        validated = []
+        validated = {}
         previous = 0
         for position, kind in checkpoints:
             if not 0 < position < prompt_length:
@@ -252,9 +262,43 @@ class Generator:
                 raise ValueError("Checkpoint positions must strictly increase.")
             if kind not in kinds:
                 raise ValueError(f"Kinds are {kinds}, not {kind!r}.")
-            validated.append((position, str(kind)))
+            validated[position] = str(kind)
             previous = position
-        return tuple(validated)
+        return validated
+
+    def _remove_one(self, handle: int, *, keep: bool) -> None:
+        if handle in self._decode_index:
+            self._free_decoding(handle, keep=keep)
+            self._cancelled.add(handle)
+            return
+
+        sequence = self._sequences.pop(handle)
+        if handle != self._prefilling:
+            self._waiting.remove(handle)
+            return
+
+        self._prefilling = None
+        if (
+            keep
+            and self._prefix_cache is not None
+            and sequence.cache is not None
+            and sequence.num_prefilled > sequence.num_cached
+        ):
+            self._prefix_cache.keep(
+                sequence.tokens[: sequence.num_prefilled],
+                cache=sequence.cache,
+                sequence=0,
+                kind=self._keep_kind,
+            )
+        sequence.cache = None
+
+    def _free_decoding(self, handle: int, *, keep: bool) -> None:
+        index = self._decode_index.pop(handle)
+        sequence = self._sequences.pop(handle)
+        tokens = (
+            sequence.cached_tokens if keep and self._prefix_cache is not None else None
+        )
+        self._freed.append(_FreedSequence(index=index, tokens=tokens))
 
     def _step(self) -> Step:
         previous, cancelled = self._pending, self._cancelled
@@ -276,6 +320,10 @@ class Generator:
         new_tokens = self._collect_previous(
             previous, cancelled=cancelled, completed=completed
         )
+
+        if self._decode_steps >= _CLEAR_CACHE_INTERVAL:
+            mx.clear_cache()
+            self._decode_steps = 0
         return Step(cached=cached, new_tokens=new_tokens)
 
     def _retire_completed(self) -> set[int]:
@@ -287,44 +335,9 @@ class Generator:
                 sequence.max_tokens is not None
                 and sequence.num_sampled >= sequence.max_tokens
             ):
-                index = self._decode_index.pop(handle)
-                self._sequences.pop(handle)
-                self._freed.append(
-                    _FreedSequence(
-                        index=index, tokens=sequence.cached_tokens, keep=True
-                    )
-                )
+                self._free_decoding(handle, keep=True)
                 completed.add(handle)
         return completed
-
-    def _remove_one(self, handle: int, *, keep: bool) -> None:
-        sequence = self._sequences.pop(handle)
-        if handle in self._decode_index:
-            index = self._decode_index.pop(handle)
-            self._freed.append(
-                _FreedSequence(index=index, tokens=sequence.cached_tokens, keep=keep)
-            )
-            self._cancelled.add(handle)
-            return
-
-        if handle != self._prefilling:
-            self._waiting.remove(handle)
-            return
-
-        self._prefilling = None
-        if (
-            keep
-            and self._prefix_cache is not None
-            and sequence.cache is not None
-            and sequence.num_prefilled > sequence.num_cached
-        ):
-            self._prefix_cache.keep(
-                sequence.tokens[: sequence.num_prefilled],
-                cache=sequence.cache,
-                sequence=0,
-                kind=self._keep_kind,
-            )
-        sequence.cache = None
 
     def _keep_freed(self) -> list[int]:
         if not self._freed:
@@ -332,9 +345,9 @@ class Generator:
 
         freed = self._freed
         self._freed = []
-        if self._prefix_cache is not None and self._decode_cache is not None:
+        if self._prefix_cache is not None:
             for item in freed:
-                if item.keep and item.tokens:
+                if item.tokens is not None:
                     self._prefix_cache.keep(
                         item.tokens,
                         cache=self._decode_cache,
@@ -372,17 +385,7 @@ class Generator:
                 cached[handle] = sequence.num_cached
                 continue
 
-            cache = self._model.create_cache(token_storage=self._token_storage)
-            if self._prefix_cache is not None and prompt_end > 0:
-                _, sequence.num_cached = self._prefix_cache.restore(
-                    sequence.tokens[:-1], cache=cache
-                )
-            else:
-                cache.allocate_sequence()
-            if sequence.num_cached < prompt_end:
-                cache.reserve(prompt_end)
-            sequence.cache = cache
-            sequence.num_prefilled = sequence.num_cached
+            self._start_prefill(sequence, prompt_end)
             cached[handle] = sequence.num_cached
 
             tokens_left -= self._prefill_sequence(sequence, tokens_left)
@@ -415,6 +418,19 @@ class Generator:
         self._decode_index[handle] = index
         return True
 
+    def _start_prefill(self, sequence: "_Sequence", prompt_end: int) -> None:
+        cache = self._model.create_cache(token_storage=self._token_storage)
+        if self._prefix_cache is not None and prompt_end > 0:
+            _, sequence.num_cached = self._prefix_cache.restore(
+                sequence.tokens[:-1], cache=cache
+            )
+        else:
+            cache.allocate_sequence()
+        if sequence.num_cached < prompt_end:
+            cache.reserve(prompt_end)
+        sequence.cache = cache
+        sequence.num_prefilled = sequence.num_cached
+
     def _ensure_decode_cache(self) -> ModelCache:
         if self._decode_cache is None:
             self._decode_cache = self._model.create_cache(
@@ -443,15 +459,13 @@ class Generator:
             sequence.num_prefilled = chunk_end
             computed += chunk_end - start
 
-            if self._prefix_cache is not None:
-                for position, kind in sequence.checkpoints:
-                    if position == chunk_end:
-                        self._prefix_cache.keep(
-                            sequence.tokens[:chunk_end],
-                            cache=cache,
-                            sequence=0,
-                            kind=kind,
-                        )
+            if (kind := sequence.checkpoints.get(chunk_end)) is not None:
+                self._prefix_cache.keep(
+                    sequence.tokens[:chunk_end],
+                    cache=cache,
+                    sequence=0,
+                    kind=kind,
+                )
         return computed
 
     def _update_decode_cache(
@@ -464,13 +478,8 @@ class Generator:
             self._prepare_for_decode(self._sequences[handle])
 
         reused = min(len(freed_indices), len(joining))
-        for index, handle in zip(freed_indices[:reused], joining[:reused], strict=True):
-            sequence = self._sequences[handle]
-            self._decode_cache.replace_sequences(
-                (index,), source=sequence.cache, sequences=(0,)
-            )
-            sequence.cache = None
-            self._decode_index[handle] = index
+        if reused:
+            self._place_sequences(freed_indices[:reused], joining[:reused])
 
         extra_freed = freed_indices[reused:]
         if extra_freed:
@@ -482,32 +491,37 @@ class Generator:
             }
 
         extra_joining = joining[reused:]
-        if extra_joining:
-            # Order longest first so the decode cache grows at most once.
-            ordered = sorted(
-                extra_joining,
-                key=lambda handle: self._sequences[handle].cache.lengths[0],
-                reverse=True,
-            )
-            # Adopt a solo prefill cache directly; multi-joins start fresh so
-            # an expanded prefill ring doesn't inflate every joined row.
-            if not self._decode_index and len(ordered) == 1:
-                first = ordered.pop(0)
-                sequence = self._sequences[first]
-                self._decode_cache = sequence.cache
-                sequence.cache = None
-                self._decode_index[first] = 0
+        if not extra_joining:
+            return
 
-            if ordered:
-                decode_cache = self._ensure_decode_cache()
-                targets = decode_cache.allocate_sequences(num_sequences=len(ordered))
-                for index, handle in zip(targets, ordered, strict=True):
-                    sequence = self._sequences[handle]
-                    decode_cache.replace_sequences(
-                        (index,), source=sequence.cache, sequences=(0,)
-                    )
-                    sequence.cache = None
-                    self._decode_index[handle] = index
+        # Adopt a solo prefill cache directly; multi-joins start fresh so an
+        # expanded prefill ring doesn't inflate every joined row.
+        if not self._decode_index and len(extra_joining) == 1:
+            handle = extra_joining[0]
+            sequence = self._sequences[handle]
+            self._decode_cache = sequence.cache
+            sequence.cache = None
+            self._decode_index[handle] = 0
+            return
+
+        # Order longest first so the decode cache grows at most once.
+        ordered = sorted(
+            extra_joining,
+            key=lambda handle: self._sequences[handle].cache.lengths[0],
+            reverse=True,
+        )
+        decode_cache = self._ensure_decode_cache()
+        targets = decode_cache.allocate_sequences(num_sequences=len(ordered))
+        self._place_sequences(targets, ordered)
+
+    def _place_sequences(self, targets: Sequence[int], handles: Sequence[int]) -> None:
+        for index, handle in zip(targets, handles, strict=True):
+            sequence = self._sequences[handle]
+            self._decode_cache.replace_sequences(
+                (index,), source=sequence.cache, sequences=(0,)
+            )
+            sequence.cache = None
+            self._decode_index[handle] = index
 
     def _prepare_for_decode(self, sequence: "_Sequence") -> None:
         if sequence.processors:
@@ -566,10 +580,6 @@ class Generator:
             return ()
 
         mx.eval(previous.tokens, list(previous.logprobs.values()))
-        if self._decode_steps >= _CLEAR_CACHE_INTERVAL:
-            mx.clear_cache()
-            self._decode_steps = 0
-
         token_ids = previous.tokens.tolist()
         keep_history = self._prefix_cache is not None
 
@@ -589,9 +599,7 @@ class Generator:
                 token_lp, top_ids, top_lps = entry
                 pairs = tuple(zip(top_ids.tolist(), top_lps.tolist(), strict=True))
                 token_logprobs = (
-                    sampling.TokenLogprob(
-                        token=token_id, logprob=token_lp.item(), top=pairs
-                    ),
+                    TokenLogprob(token=token_id, logprob=token_lp.item(), top=pairs),
                 )
             results.append(
                 NewTokens(
@@ -613,7 +621,7 @@ class _Sequence:
     processors: tuple[sample_utils.LogitsProcessor, ...]
     logprobs: int | None
     max_tokens: int | None
-    checkpoints: tuple[tuple[int, str], ...]
+    checkpoints: dict[int, str]
 
     cache: ModelCache | None = None
     num_cached: int = 0
@@ -637,8 +645,7 @@ class _FreedSequence:
     """A decode sequence that ended and waits to be kept and freed or reused."""
 
     index: int
-    tokens: tuple[int, ...]
-    keep: bool
+    tokens: tuple[int, ...] | None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -674,7 +681,10 @@ def _chunk_end(
     *,
     num_tokens: int,
     prompt_end: int,
-    checkpoints: Sequence[tuple[int, str]],
+    checkpoints: Mapping[int, str],
 ) -> int:
-    next_checkpoints = [pos for pos, _ in checkpoints if pos > start]
-    return min(start + num_tokens, prompt_end, *next_checkpoints)
+    limit = min(start + num_tokens, prompt_end)
+    for position in checkpoints:
+        if position > start:
+            return min(limit, position)
+    return limit

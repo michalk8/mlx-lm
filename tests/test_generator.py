@@ -6,7 +6,7 @@ from unittest import mock
 import mlx.core as mx
 
 from mlx_lm import sample_utils
-from mlx_lm.cache import PrefixCache, make_token_storage
+from mlx_lm.cache import ModelCache, PrefixCache, make_token_storage
 from mlx_lm.generate import generate_step
 from mlx_lm.generator import Generator, TokenLogprob
 from mlx_lm.models import deepseek_v41, llama, qwen3_next
@@ -348,8 +348,6 @@ class TestGenerator(unittest.TestCase):
             self.assertEqual(len(outputs[2]), 2)
 
     def test_idle_prefill_adopts_cache_without_copy(self) -> None:
-        from mlx_lm.cache import ModelCache
-
         prompt = [1, 2, 3, 4, 5, 6]
         with (
             mock.patch.object(

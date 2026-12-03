@@ -1,6 +1,5 @@
 # Copyright © 2026 Apple Inc.
 
-import dataclasses
 from collections.abc import Sequence
 
 import mlx.core as mx
@@ -9,21 +8,11 @@ from mlx_lm import sample_utils
 
 __all__ = [
     "TokenBuffer",
-    "TokenLogprob",
     "apply_processors",
     "greedy",
     "sample_batch",
     "select_logprobs",
 ]
-
-
-@dataclasses.dataclass(frozen=True, kw_only=True)
-class TokenLogprob:
-    """The log probability of a token, and the most likely tokens with theirs."""
-
-    token: int
-    logprob: float
-    top: tuple[tuple[int, float], ...]
 
 
 class TokenBuffer:

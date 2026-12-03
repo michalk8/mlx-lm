@@ -121,7 +121,7 @@ class Engine:
         if self._task is not None:
             raise RuntimeError("An engine can start only once.")
 
-        # Not only parameters: the worker thread cannot evaluate, e.g. RoPE
+        # Not only parameters: the worker thread cannot evaluate, e.g. RoPE.
         mx.eval(self._model.state)
 
         self._task = asyncio.create_task(self._run())
@@ -328,6 +328,9 @@ class Engine:
 
     def _dispatch(self, events: _StepEvents) -> None:
         """Put the events of a step in the queues of their requests."""
+        if not events:
+            return
+
         by_handle = {}
         for handle, event in events:
             by_handle.setdefault(handle, []).append(event)
@@ -510,7 +513,7 @@ class _Worker:
 
         for generation in list(self._generations.values()):
             failure = protocol.FailedEvent(error=errors.UnavailableError(status))
-            self._finish(generation, event=failure, remove_from_generator=False)
+            self._finish(generation, event=failure)
 
         # The caller can keep the engine after close.
         self._free_generator()
@@ -518,8 +521,8 @@ class _Worker:
 
     @property
     def _is_idle(self) -> bool:
-        """Whether there is no live request or pending token."""
-        return not self._generations and len(self._generator) == 0
+        """Whether no request is live."""
+        return not self._generations
 
     def _free_generator(self) -> None:
         """Close and free the generator and its caches."""
@@ -603,6 +606,7 @@ class _Worker:
         if (generation := self._generations.get(handle)) is None:
             return
 
+        self._generator.remove([handle])
         event = protocol.FinishedEvent(
             reason=protocol.FinishReason.CANCELLED, usage=generation.usage
         )
@@ -623,7 +627,8 @@ class _Worker:
                 logprobs = (item.logprobs[index],) if item.logprobs else ()
                 keep = self._read_token(generation, token, logprobs=logprobs)
                 if keep is not None:
-                    (remove_keep if keep else remove_drop).append(item.handle)
+                    if not item.done:
+                        (remove_keep if keep else remove_drop).append(item.handle)
                     break
 
         if remove_keep:
@@ -645,11 +650,7 @@ class _Worker:
         except Exception as e:
             _logger.exception("Request %d failed.", generation.handle)
             # The traceback frames hold the arrays of the failed step.
-            self._finish(
-                generation,
-                event=_failure(e.with_traceback(None)),
-                remove_from_generator=False,
-            )
+            self._finish(generation, event=_failure(e.with_traceback(None)))
             return False
 
         event = protocol.TokensEvent(token_ids=(token,), delta=delta, logprobs=logprobs)
@@ -661,7 +662,7 @@ class _Worker:
                 usage=generation.usage,
                 stop_string=generation.stop_string,
             )
-            self._finish(generation, event=event, remove_from_generator=False)
+            self._finish(generation, event=event)
             return True
         return None
 
@@ -670,12 +671,8 @@ class _Worker:
         generation: _Generation,
         *,
         event: protocol.FinishedEvent | protocol.FailedEvent,
-        remove_from_generator: bool = True,
     ) -> None:
-        """End a request where it is, and send its last event."""
-        if remove_from_generator and self._generator is not None:
-            self._generator.remove([generation.handle])
-
+        """Drop a finished generation and queue its last event."""
         del self._generations[generation.handle]
         self._add_event(generation, event)
 
@@ -788,7 +785,7 @@ def _checkpoints_to_store(
     if (
         prompt_end > 0
         and all(kind != user for _, kind in checkpoints)
-        and all(p != prompt_end for p, _ in checkpoints)
+        and (not checkpoints or checkpoints[-1][0] < prompt_end)
     ):
         checkpoints.append((prompt_end, user))
     return tuple(checkpoints)

@@ -1,8 +1,8 @@
 # Copyright © 2026 Apple Inc.
 
-"""Packages without a make_cache of their own, whose layers all keep
-full-attention keys and values: apertus to llama4_text, and mistral4 with the
-DeepSeek models it builds on. full_attention_b has the others."""
+"""Packages whose layers all keep full-attention keys and values: apertus to
+llama4_text, and mistral4 with the DeepSeek models it builds on.
+full_attention_b has the others."""
 
 import math
 from collections.abc import Callable

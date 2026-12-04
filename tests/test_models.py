@@ -2288,7 +2288,7 @@ class TestModels(unittest.TestCase):
             model, args.model_type, args.vocab_size, args.num_hidden_layers
         )
 
-    def test_step3p5_make_cache_uses_rotating_for_sliding_layers(self):
+    def test_step3p5_layer_caches_use_sliding_window(self):
         from mlx_lm.models import step3p5
 
         args = step3p5.ModelArgs(
@@ -2344,7 +2344,7 @@ class TestModels(unittest.TestCase):
 
         self.assertEqual(cache.lengths, (7,))
 
-    def test_step3p5_make_cache_uses_fallback_sliding_pattern(self):
+    def test_step3p5_layer_caches_use_fallback_sliding_pattern(self):
         from mlx_lm.models import step3p5
 
         args = step3p5.ModelArgs(
@@ -5919,12 +5919,8 @@ class TestModels(unittest.TestCase):
         x = mx.arange(8)[None]
         self.assertTrue(mx.allclose(model(x), dense(x), atol=1e-3, rtol=1e-3))
 
-    def test_llama4_chunked_kv_cache(self):
-        # Regression test for ChunkedKVCache.maybe_trim_front: it must trim on
-        # the number of valid cached tokens, not on the padded buffer size.
-        # When the chunk size is smaller than the cache allocation step, the old
-        # logic dropped live tokens on the first decode step, so incremental
-        # generation diverged from a single full forward pass.
+    def test_llama4_chunked_attention_cache(self):
+        # Incremental decoding across multiple chunks must match a full forward.
         from mlx_lm.models import llama4
 
         args = llama4.ModelArgs.from_dict(

@@ -1,25 +1,18 @@
 # Copyright © 2023 Apple Inc.
 
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Self
 
-import mlx.core as mx
-
-__all__ = ["BatchCounters", "BatchCountersSnapshot", "BatchStats"]
-
-
-def _peak_memory_gb() -> float:
-    return mx.get_peak_memory() / 1e9
+__all__ = ["BatchStats"]
 
 
 @dataclass(kw_only=True, repr=True)
-class BatchCounters:
+class BatchStats:
     """
-    The quantities a generator counts as it works.
+    What batch generation did over an interval.
 
-    None of them ever decrease, so the difference between two readings
-    describes the interval between them.
+    ``prompt_time``, ``decode_time`` and ``overhead_time`` partition
+    ``wall_time``.
 
     Args:
         prompt_tokens (int): The number of prompt tokens processed.
@@ -29,6 +22,9 @@ class BatchCounters:
             emits a token per decoding sequence, so this is at most
             ``generation_tokens``.
         decode_time (float): The time in seconds spent in the decode step.
+        wall_time (float): The duration of the interval.
+        peak_memory (float): The process-wide peak memory in GB over the
+            interval.
     """
 
     prompt_tokens: int = 0
@@ -36,6 +32,8 @@ class BatchCounters:
     generation_tokens: int = 0
     generation_steps: int = 0
     decode_time: float = 0.0
+    wall_time: float = 0.0
+    peak_memory: float = 0.0
 
     @property
     def prompt_tps(self) -> float:
@@ -52,57 +50,6 @@ class BatchCounters:
             if self.decode_time <= 0.0
             else (self.generation_tokens / self.decode_time)
         )
-
-
-@dataclass(kw_only=True, repr=True)
-class BatchCountersSnapshot(BatchCounters):
-    """
-    A generator's counters at a moment in time.
-
-    Constructing one stamps it with the current time and peak memory.
-
-    Args:
-        measured_at (float): When the reading was taken. Defaults to now.
-        peak_memory (float): The process-wide peak memory in GB as of this
-            reading.
-    """
-
-    measured_at: float = field(default_factory=time.perf_counter)
-    peak_memory: float = field(default_factory=_peak_memory_gb)
-
-    @staticmethod
-    def between(
-        start: "BatchCountersSnapshot", end: "BatchCountersSnapshot"
-    ) -> "BatchStats":
-        """The work counted between two readings."""
-        return BatchStats(
-            prompt_tokens=end.prompt_tokens - start.prompt_tokens,
-            prompt_time=end.prompt_time - start.prompt_time,
-            generation_tokens=end.generation_tokens - start.generation_tokens,
-            generation_steps=end.generation_steps - start.generation_steps,
-            decode_time=end.decode_time - start.decode_time,
-            wall_time=end.measured_at - start.measured_at,
-            # A high-water mark rather than a total, so take the larger.
-            peak_memory=max(start.peak_memory, end.peak_memory),
-        )
-
-
-@dataclass(kw_only=True, repr=True)
-class BatchStats(BatchCounters):
-    """
-    What a generator did over an interval.
-
-    ``prompt_time``, ``decode_time`` and ``overhead_time`` partition
-    ``wall_time`` exactly. Use :obj:`BatchCountersSnapshot.between` to make one.
-
-    Args:
-        wall_time (float): The duration of the interval.
-        peak_memory (float): The process-wide peak memory in GB over the
-            interval.
-    """
-
-    wall_time: float = 0.0
-    peak_memory: float = 0.0
 
     @property
     def generation_time(self) -> float:

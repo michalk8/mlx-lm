@@ -16,7 +16,6 @@ from mlx_lm import cache_prompt
 from mlx_lm.cache import DenseTokenStorage, ModelCache, PrefixCache, QuantizedEncoding
 from mlx_lm.generate import (
     GenerationResponse,
-    StopSequences,
     TextStateMachine,
     batch_generate,
     generate,
@@ -633,32 +632,6 @@ class TestGenerate(unittest.TestCase):
         gen = stream_generate(self.model, self.tokenizer, "hello", max_tokens=-1)
         self.assertIsNotNone(next(gen).token)
         gen.close()
-
-    def test_build_trie_ignores_empty_sequences(self):
-        matcher = StopSequences([[], [7]]).matcher()
-
-        self.assertFalse(matcher.advance(3))
-        self.assertTrue(matcher.advance(7))
-
-    def test_stop_sequences_matchers_are_independent(self):
-        stop_sequences = StopSequences([[1, 2]])
-
-        a = stop_sequences.matcher()
-        b = stop_sequences.matcher()
-
-        self.assertFalse(a.advance(1))
-        # b is untouched, so a lone 2 is not a match for it.
-        self.assertFalse(b.advance(2))
-        self.assertTrue(a.advance(2))
-
-    def test_stop_sequences_matcher_fails_back(self):
-        matcher = StopSequences([[1, 1, 2]]).matcher()
-
-        self.assertFalse(matcher.advance(1))
-        self.assertFalse(matcher.advance(1))
-        self.assertFalse(matcher.advance(1))
-        self.assertFalse(matcher.advance(1))
-        self.assertTrue(matcher.advance(2))
 
     def test_batch_generate_stats(self):
         empty = batch_generate(self.model, self.tokenizer, [], max_tokens=2)

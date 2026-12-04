@@ -923,39 +923,6 @@ def _build_trie(sequences: Sequence[Any]) -> dict:
     return trie
 
 
-class StopSequences:
-    """An immutable Aho-Corasick automaton over stop sequences.
-
-    Any matched sequence signals stop. A :class:`StopSequences.Matcher` holds
-    one stream's position in it.
-    """
-
-    class Matcher:
-        """A position in a :class:`StopSequences` automaton."""
-
-        def __init__(self, root):
-            self._root = root
-            self._node = root
-
-        def advance(self, token: int) -> bool:
-            """Consume one token. Returns whether a stop sequence completed."""
-            node = self._node
-            # Fail back until the token continues a match, or we hit the root.
-            while token not in node and node is not self._root:
-                node = node["__fail__"]
-            if token in node:
-                node = node[token]
-            self._node = node
-            return node.get("__match__") is not None
-
-    def __init__(self, stop_sequences: Optional[Sequence[Sequence[int]]] = None):
-        self._root = _build_trie(stop_sequences) if stop_sequences else {}
-
-    def matcher(self) -> "StopSequences.Matcher":
-        """A fresh matcher at the start of this automaton."""
-        return self.Matcher(self._root)
-
-
 TextState = Literal["normal", "reasoning", "tool", "stop", "header"]
 
 

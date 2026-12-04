@@ -93,7 +93,7 @@ def main(argv: list[str] | None = None) -> None:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Serve one model over OpenAI and Anthropic APIs (experimental)."
+        description="Serve one model over OpenAI and Anthropic APIs."
     )
     parser.add_argument("--model", required=True, help="Path or Hugging Face repo")
     parser.add_argument("--adapter-path", help="Path to trained adapter weights")
@@ -334,8 +334,8 @@ def _run_server(args: argparse.Namespace, state: app.ServerState) -> None:
         )
 
     _logger.warning(
-        "The server is experimental and not recommended for production: it only "
-        "implements basic security checks."
+        "The server is not recommended for production: it only implements "
+        "basic security checks."
     )
 
     server = uvicorn.Server(

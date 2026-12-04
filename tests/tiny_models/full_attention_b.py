@@ -1,8 +1,8 @@
 # Copyright © 2026 Apple Inc.
 
-"""Packages without a make_cache of their own, whose layers all keep
-full-attention keys and values: llama, and mimo to youtu_llm with the Qwen
-vision-language models. full_attention_a has the others."""
+"""Packages whose layers all keep full-attention keys and values: llama, and
+mimo to youtu_llm with the Qwen vision-language models. full_attention_a has
+the others."""
 
 from collections.abc import Callable
 

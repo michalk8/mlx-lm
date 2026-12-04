@@ -5,7 +5,7 @@ This is an example of tool use with mlx_lm and the OpenAI client.
 
 To run, first start the server:
 
->>> mlx_lm.server
+>>> mlx_lm.server --model mlx-community/Qwen3-4B-Instruct-2507-4bit
 
 Then run this script.
 """

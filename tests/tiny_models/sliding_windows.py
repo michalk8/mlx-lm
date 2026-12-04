@@ -1,7 +1,7 @@
 # Copyright © 2026 Apple Inc.
 
-"""Packages whose make_cache gives some layers a sliding window, and mistral3,
-which takes its language model from ministral3, mistral4 or llama."""
+"""Packages where some layers use a sliding window, and mistral3, which takes
+its language model from ministral3, mistral4 or llama."""
 
 from collections.abc import Callable
 from typing import Any

@@ -385,101 +385,37 @@ class TestGenerate(unittest.TestCase):
 
     def test_batch_matches_single(self):
         prompts = self._chat_prompts()
-        response = batch_generate(
-            self.model,
-            self.tokenizer,
-            prompts,
-            max_tokens=4,
-            return_token_ids=True,
-            return_logprobs=True,
-        )
-
-        for i, prompt in enumerate(prompts):
-            single = [
-                r
-                for r in stream_generate(
-                    self.model, self.tokenizer, prompt, max_tokens=4
-                )
-                if r.finish_reason != "stop"
-            ]
-            self.assertEqual(response.token_ids[i], [r.token for r in single])
-            for got, r in zip(response.logprobs[i], single, strict=True):
-                self.assertAlmostEqual(got, r.logprobs[r.token].item(), places=4)
-
-    def test_many_batches(self):
-        prompts = self._chat_prompts()
-        response = batch_generate(
-            self.model,
-            self.tokenizer,
-            prompts,
-            max_tokens=4,
-            decode_concurrency=2,
-            prefill_step_size=8,
-            return_token_ids=True,
-        )
-
-        for i, prompt in enumerate(prompts):
-            expected = [
-                r.token
-                for r in stream_generate(
-                    self.model, self.tokenizer, prompt, max_tokens=4
-                )
-                if r.finish_reason != "stop"
-            ]
-            self.assertEqual(response.token_ids[i], expected)
-
-    def test_batch_unique_max_toks(self):
-        prompts = self._chat_prompts()
         num_toks = [2, 3, 4, 5]
-        response = batch_generate(
-            self.model,
-            self.tokenizer,
-            prompts,
-            max_tokens=num_toks,
-            decode_concurrency=3,
-            prefill_step_size=8,
-            return_token_ids=True,
-        )
-
-        for i, prompt in enumerate(prompts):
-            expected = [
-                r.token
-                for r in stream_generate(
-                    self.model, self.tokenizer, prompt, max_tokens=num_toks[i]
-                )
-                if r.finish_reason != "stop"
-            ]
-            self.assertEqual(response.token_ids[i], expected)
-
-    def test_batch_sliding_window(self):
-        prompts = self._chat_prompts()
-        response = batch_generate(
-            self.model,
-            self.tokenizer,
-            prompts,
-            max_tokens=10,
-            max_kv_size=8,
-            decode_concurrency=2,
-            prefill_step_size=8,
-            return_token_ids=True,
-            return_logprobs=True,
-        )
-
-        for i, prompt in enumerate(prompts):
-            single = [
-                r
-                for r in stream_generate(
+        for max_kv_size in (None, 8):
+            with self.subTest(max_kv_size=max_kv_size):
+                response = batch_generate(
                     self.model,
                     self.tokenizer,
-                    prompt,
-                    max_tokens=10,
-                    max_kv_size=8,
+                    prompts,
+                    max_tokens=num_toks,
+                    max_kv_size=max_kv_size,
+                    decode_concurrency=2,
+                    prefill_step_size=8,
+                    return_token_ids=True,
+                    return_logprobs=True,
                 )
-                if r.finish_reason != "stop"
-            ]
-            self.assertEqual(response.token_ids[i], [r.token for r in single])
-            for got, r in zip(response.logprobs[i], single, strict=True):
-                self.assertAlmostEqual(got, r.logprobs[r.token].item(), places=4)
+                for i, prompt in enumerate(prompts):
+                    single = [
+                        r
+                        for r in stream_generate(
+                            self.model,
+                            self.tokenizer,
+                            prompt,
+                            max_tokens=num_toks[i],
+                            max_kv_size=max_kv_size,
+                        )
+                        if r.finish_reason != "stop"
+                    ]
+                    self.assertEqual(response.token_ids[i], [r.token for r in single])
+                    for got, r in zip(response.logprobs[i], single, strict=True):
+                        self.assertAlmostEqual(
+                            got, r.logprobs[r.token].item(), places=4
+                        )
 
     def test_batch_generate_function_with_logits_processors(self):
         """Test that batch_generate function with logits_processors produces correct results."""

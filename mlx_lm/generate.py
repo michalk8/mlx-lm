@@ -1239,7 +1239,7 @@ def batch_generate(
     decode_time = 0.0
     prev_did_prefill = False
 
-    with SequenceGenerator(model, **kwargs) as gen:
+    with wired_limit(model), SequenceGenerator(model, **kwargs) as gen:
         for handle, (prompt, limit) in enumerate(
             zip(prompts, max_tokens_list, strict=True)
         ):

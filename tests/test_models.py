@@ -3651,7 +3651,6 @@ class TestModels(unittest.TestCase):
         model = TINY_MODELS["phi3small"]()
         prompts = mx.random.randint(0, 64, (2, 12), key=mx.random.key(0))
         steps = mx.random.randint(0, 64, (2, 10), key=mx.random.key(1))
-        # Row 0 holds 12 tokens and row 1 holds 7 tokens.
         storages = [
             DenseTokenStorage,
             functools.partial(DenseTokenStorage, max_kv_size=16, num_sinks=0),

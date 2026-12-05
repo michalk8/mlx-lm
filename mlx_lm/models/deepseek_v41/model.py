@@ -7,10 +7,11 @@ import mlx.core as mx
 import mlx.nn as nn
 from mlx.nn.layers.distributed import shard_inplace, shard_linear
 
+from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.distributed import PipelineMixin
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.deepseek_v41 import checkpoint
-from mlx_lm.models.deepseek_v41.cache import CompressedCacheHandle, CompressedStorage
+from mlx_lm.models.deepseek_v41.cache import CompressedCacheHandle
 from mlx_lm.models.deepseek_v41.config import ModelArgs
 from mlx_lm.models.deepseek_v41.layers import DecoderLayer, collapse
 
@@ -151,13 +152,10 @@ class TextModel(PipelineMixin, nn.Module):
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
         self.args = args
 
-    def __call__(
-        self, inputs: mx.array, *, cache: Optional[list[CompressedCacheHandle]] = None
-    ) -> mx.array:
+    def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
         batch, length, _ = h.shape
         layers = self.pipeline_layers
-        cache = cache or self._empty_cache()
         start_pos = cache[0].offset
         # Every layer's window holds the same rows, so all use the same indices.
         previous = 0 if cache[0].window is None else cache[0].window.shape[1]
@@ -174,7 +172,9 @@ class TextModel(PipelineMixin, nn.Module):
         rank, size = self.pipeline_rank, self.pipeline_size
         shared = {}
         if rank < size - 1:
-            streams, pre_mix = self._receive(streams, start_pos, cache[0], shared)
+            streams, pre_mix = self._receive(
+                streams, start_pos=start_pos, cache=cache[0], shared=shared
+            )
 
         for layer, layer_cache in zip(layers, cache, strict=True):
             streams, pre_mix = layer(
@@ -197,17 +197,10 @@ class TextModel(PipelineMixin, nn.Module):
             out = mx.distributed.all_gather(out)[:batch]
         return self.norm(out)
 
-    def _empty_cache(self) -> list[CompressedCacheHandle]:
-        handles = []
-        for _ in self.pipeline_layers:
-            storage = CompressedStorage(window_size=self.args.sliding_window)
-            storage.allocate_sequences(1)
-            handles.append(CompressedCacheHandle(storage))
-        return handles
-
     def _receive(
         self,
         like: mx.array,
+        *,
         start_pos: int,
         cache: CompressedCacheHandle,
         shared: dict[str, Optional[mx.array]],
@@ -292,8 +285,11 @@ class Model(BaseModel):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
 
     def __call__(
-        self, inputs: mx.array, *, cache: Optional[list[CompressedCacheHandle]] = None
+        self, inputs: mx.array, *, cache: ModelCacheHandle | None = None
     ) -> mx.array:
+        if cache is None:
+            # CompressedStorage holds one sequence, whatever the batch size.
+            cache = self.transient_cache(inputs[:1])
         return self.lm_head(self.model(inputs, cache=cache))
 
     def sanitize(self, weights: dict[str, mx.array]) -> dict[str, mx.array]:

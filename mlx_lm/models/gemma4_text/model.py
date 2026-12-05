@@ -6,7 +6,7 @@ from typing import Optional, Sequence
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
+from mlx_lm.cache import LayerEntry, Mask, ModelCacheHandle, TokenStorageFactory
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma4_text import checkpoint
@@ -105,14 +105,10 @@ class Gemma4TextModel(nn.Module):
         else:
             per_layer_inputs = [None] * len(self.layers)
 
-        # Make the kv cache list, be sure to append None for all the shared kv
-        # layers
-        cache = list(cache) + [None] * (len(self.layers) - len(cache))
-
-        # Apply each layer. We save all intermediate kvs and offset and grab
-        # the previous one for the shared kv layers.
-        masks = self._make_masks(h, cache)
-        intermediates = [(None, None)] * len(self.layers)
+        # Apply each layer. We save all intermediate kvs and grab the previous one
+        # for the shared kv layers.
+        masks = self._make_masks(h, cache=cache)
+        intermediates = [None] * len(self.layers)
         for idx, (layer, mask, prev_idx, per_layer_input) in enumerate(
             zip(
                 self.layers,
@@ -121,20 +117,15 @@ class Gemma4TextModel(nn.Module):
                 per_layer_inputs,
             )
         ):
-            kvs, offset = intermediates[prev_idx]
-
             # A shared layer reads, through its handle, what the layer it shares
             # stored.
-            h, kvs, offset = layer(
+            h, intermediates[idx] = layer(
                 h,
                 mask=mask,
                 cache=cache[prev_idx],
                 per_layer_input=per_layer_input,
-                shared_kv=kvs,
-                offset=offset,
+                shared_kv=intermediates[prev_idx],
             )
-
-            intermediates[idx] = (kvs, offset)
 
         return self.norm(h)
 
@@ -197,11 +188,12 @@ class Gemma4TextModel(nn.Module):
 
         return (per_layer_projection + per_layer_inputs) * self.per_layer_input_scale
 
-    def _make_masks(self, h, cache):
+    def _make_masks(self, h: mx.array, *, cache: ModelCacheHandle) -> list[Mask | None]:
         mask = {}
         masks = []
-        for l, c in zip(self.layers, cache):
+        for l, prev_idx in zip(self.layers, self.previous_kvs):
             if l.layer_type not in mask:
+                c = cache[prev_idx]
                 if l.layer_type == "full_attention":
                     mask["full_attention"] = create_attention_mask(h, c)
                 elif l.layer_type == "sliding_attention":
@@ -290,11 +282,3 @@ class Model(BaseModel):
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory
     ) -> list[LayerEntry]:
         return layer_caches(self.layers, dtype=dtype, token_storage=token_storage)
-
-    @property
-    def head_dim(self):
-        return self.args.head_dim
-
-    @property
-    def n_kv_heads(self):
-        return self.args.num_key_value_heads

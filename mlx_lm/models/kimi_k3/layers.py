@@ -520,7 +520,7 @@ class KimiK3DecoderLayer(nn.Module):
         blocks: ResidualBlocks | None = None,
     ) -> Tuple[mx.array, Optional[ResidualBlocks]]:
         if not self.use_attn_res:
-            h = x + self._attend(self.input_layernorm(x), mask, cache)
+            h = x + self._attend(self.input_layernorm(x), mask=mask, cache=cache)
             return h + self.mlp(self.post_attention_layernorm(h)), blocks
 
         if self.training or self._attn_res_w_eff is None:
@@ -539,7 +539,7 @@ class KimiK3DecoderLayer(nn.Module):
             blocks.append(partial_sum)
             partial_sum = None
 
-        y = self._attend(self.input_layernorm(h), mask, cache)
+        y = self._attend(self.input_layernorm(h), mask=mask, cache=cache)
         partial_sum = y if partial_sum is None else partial_sum + y
 
         h = attn_res_mix(
@@ -556,6 +556,7 @@ class KimiK3DecoderLayer(nn.Module):
     def _attend(
         self,
         x: mx.array,
+        *,
         mask: mx.array | None,
         cache: RawKVCacheHandle | StateCacheHandle,
     ) -> mx.array:

@@ -68,12 +68,6 @@ class RMSNorm(nn.Module):
         return x * self.weight
 
 
-def _keep_last(x: mx.array, *, n: int) -> mx.array:
-    """The last `n` steps of `x`, as a copy: a slice would keep all of `x` alive
-    in the cache."""
-    return mx.contiguous(x[:, -n:])
-
-
 class RMSNormGated(nn.Module):
     """Gated RMSNorm; the checkpoint stores `weight` as is."""
 
@@ -130,7 +124,7 @@ class GatedDeltaNet(nn.Module):
 
         conv_input = mx.concatenate([cache[0], mixed_qkv], axis=1)
         n_keep = self.conv_kernel_size - 1
-        cache[0] = _keep_last(conv_input, n=n_keep)
+        cache[0] = conv_input[:, -n_keep:]
         conv_out = nn.silu(self.conv1d(conv_input))
 
         q, k, v = mx.split(conv_out, [self.key_dim, 2 * self.key_dim], axis=-1)
@@ -523,7 +517,7 @@ class NGramEmbedding(nn.Module):
         # Slot 3 holds `token ^ eos`: XOR with eos again gives the token, and
         # the zeros a new sequence starts with read as EOS (no tokens yet).
         history = mx.concatenate([cache[3] ^ eos, ids], axis=1)
-        cache[3] = _keep_last(history, n=n - 1) ^ eos
+        cache[3] = history[:, -(n - 1) :] ^ eos
 
         tokens = self._ngram_tokens(history.astype(mx.int64))
 
@@ -594,11 +588,11 @@ class PLELayer(nn.Module):
         gated = mx.sigmoid(gate) * value[..., None, :]
         gated = gated.reshape(*gated.shape[:-2], -1)
 
-        return gated + self._short_conv(self.norm_conv(gated), cache)
+        return gated + self._short_conv(self.norm_conv(gated), cache=cache)
 
-    def _short_conv(self, x: mx.array, cache: StateCacheHandle) -> mx.array:
+    def _short_conv(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         full = mx.concatenate([cache[2], x], axis=1)
-        cache[2] = _keep_last(full, n=self.short_conv_state_len)
+        cache[2] = full[:, -self.short_conv_state_len :]
         return nn.silu(self.conv1d(full))
 
 

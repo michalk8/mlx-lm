@@ -1,7 +1,5 @@
 # Copyright © 2026 Apple Inc.
 
-from typing import Optional, Union
-
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -55,7 +53,7 @@ def _softcap_attention(
     values: mx.array,
     scale: float,
     softcap: float,
-    mask: Optional[Union[mx.array, str]],
+    mask: Mask | None,
 ) -> mx.array:
     repeats = queries.shape[1] // keys.shape[1]
     keys = _repeat_kv(keys, repeats)
@@ -213,8 +211,8 @@ class ConvKVGatedMixer(nn.Module):
         query = self.q_norm(query).reshape(B, L, -1)
         key = self.k_norm(key).reshape(B, L, -1)
 
-        key = self._conv(key, self.key_conv, cache, cache_idx=0)
-        value = self._conv(value, self.value_conv, cache, cache_idx=1)
+        key = self._conv(key, self.key_conv, cache=cache, cache_idx=0)
+        value = self._conv(value, self.value_conv, cache=cache, cache_idx=1)
 
         key = self._expand_kv(key)
         value = self._expand_kv(value)
@@ -225,13 +223,14 @@ class ConvKVGatedMixer(nn.Module):
         self,
         x: mx.array,
         conv: nn.Conv1d,
+        *,
         cache: StateCacheHandle,
         cache_idx: int,
     ) -> mx.array:
         n_keep = self.L_cache - 1
         conv_input = mx.concatenate([cache[cache_idx], x], axis=1)
         if n_keep > 0:
-            cache[cache_idx] = mx.contiguous(conv_input[:, -n_keep:, :])
+            cache[cache_idx] = conv_input[:, -n_keep:, :]
         return conv(conv_input)
 
     def _expand_kv(self, x: mx.array) -> mx.array:

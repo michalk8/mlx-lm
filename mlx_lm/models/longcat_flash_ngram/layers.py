@@ -39,12 +39,8 @@ class NgramEmbedding(nn.Module):
         seq_len = input_ids.shape[-1]
 
         input_ids = input_ids.astype(mx.int64)
-        context = cache[0]
-        if context is None:
-            context = input_ids
-        else:
-            context = mx.concatenate([context, input_ids], axis=-1)
-        cache[0] = context[..., max(0, context.shape[-1] - self.n + 1) :]
+        context = mx.concatenate([cache[0], input_ids], axis=-1)
+        cache[0] = context[..., -(self.n - 1) :]
 
         x = self.word_embeddings(input_ids)
         vocab_mods = self._vocab_mods
@@ -77,13 +73,8 @@ class NgramEmbedding(nn.Module):
         return StateCache((ShapeDtype(context, dtype=mx.int64),))
 
     def _shift_right(self, x: mx.array, n: int) -> mx.array:
-        if n <= 0:
-            return x
-        batch_size, seq_len = x.shape
-        if seq_len <= n:
-            return mx.zeros_like(x)
         return mx.concatenate(
-            [mx.zeros((batch_size, n), dtype=x.dtype), x[..., :-n]], axis=-1
+            [mx.zeros((x.shape[0], n), dtype=x.dtype), x[..., :-n]], axis=-1
         )
 
     def _get_ngram_ids(

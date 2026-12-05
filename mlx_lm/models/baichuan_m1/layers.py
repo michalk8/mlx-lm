@@ -93,9 +93,8 @@ class Attention(nn.Module):
         k = self.rope(k, offset=cache[1].offset)
 
         k, v = cache[1].update_and_fetch(k, v)
-        if L > 0:
-            cache[0][0] = k_init[:, :, -1:, :]
-            cache[0][1] = v_init[:, :, -1:, :]
+        cache[0][0] = k_init[:, :, -1:, :]
+        cache[0][1] = v_init[:, :, -1:, :]
 
         out = cache[1].attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)

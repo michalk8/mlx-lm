@@ -24,7 +24,6 @@ class Step3p5Model(nn.Module):
         super().__init__()
         self.args = args
         self.vocab_size = args.vocab_size
-        self.num_layers = args.num_hidden_layers
 
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [

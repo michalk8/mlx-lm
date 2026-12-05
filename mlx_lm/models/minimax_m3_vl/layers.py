@@ -1,7 +1,5 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Optional
-
 import mlx.core as mx
 import mlx.nn as nn
 from mlx.nn.layers.distributed import sum_gradients
@@ -130,7 +128,7 @@ class Attention(nn.Module):
 
         if self.is_sparse_attn:
             index_cache = cache[1]
-            mask = self._block_mask(x, mask, offset, index_cache)
+            mask = self._block_mask(x, mask=mask, cache=index_cache)
         k, v = kv_cache.update_and_fetch(k, v)
         # Keep the indexer cache in the graph: below the block budget nothing
         # consumes its keys. Metal buffers are exhausted on long generations.
@@ -142,15 +140,12 @@ class Attention(nn.Module):
         return self.o_proj(out)
 
     def _block_mask(
-        self,
-        x: mx.array,
-        mask: Optional[mx.array],
-        offset: int | mx.array,
-        cache: KeyCacheHandle,
-    ) -> Optional[mx.array]:
+        self, x: mx.array, *, mask: Mask | None, cache: KeyCacheHandle
+    ) -> Mask | None:
         """Bool mask keeping only the top-k key blocks per query."""
         B, L, _ = x.shape
         H, D = self.index_n_heads, self.index_head_dim
+        offset = cache.offset
 
         # Cache the index keys even when no block is dropped: later steps need them.
         k = self.index_k_proj(x).reshape(B, L, 1, D)
@@ -171,7 +166,7 @@ class Attention(nn.Module):
         q = self.index_q_norm(q).transpose(0, 2, 1, 3)
         q = self.index_rope(q, offset=offset)
 
-        qpos = mx.array(offset).reshape(-1, 1) + mx.arange(L)
+        qpos = offset[:, None] + mx.arange(L)
         causal = (mx.arange(S) <= qpos[..., None])[:, None]
         scores = cache.scores(q.astype(mx.float32), keys)
         # A future key must not win a block, so mask before pooling.

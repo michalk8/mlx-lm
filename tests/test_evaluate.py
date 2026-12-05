@@ -126,7 +126,10 @@ class TestMLXLM(unittest.TestCase):
                     ]
                 )
                 self.mlx_lm._process_prompt = MagicMock(
-                    return_value=(-mx.arange(6, dtype=mx.float32)[None, :], [])
+                    return_value=(
+                        -mx.arange(6, dtype=mx.float32)[None, :],
+                        ModelCache([]),
+                    )
                 )
                 self.mlx_lm._score_fn = MagicMock(side_effect=mock_score_fn)
 

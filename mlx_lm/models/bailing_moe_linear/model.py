@@ -30,10 +30,9 @@ class LanguageModel(nn.Module):
         h = self.word_embeddings(inputs)
 
         attn_mask = create_attention_mask(h, cache[self.attn_idx])
-        offset = cache[self.attn_idx].offset
 
         for layer, c in zip(self.layers, cache):
-            h = layer(h, mask=attn_mask, cache=c, offset=offset)
+            h = layer(h, mask=attn_mask, cache=c)
 
         return self.norm(h)
 

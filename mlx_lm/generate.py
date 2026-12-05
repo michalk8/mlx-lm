@@ -165,11 +165,6 @@ def setup_arg_parser():
         help="Use the raw prompt without the tokenizer's chat template.",
     )
     parser.add_argument(
-        "--use-default-chat-template",
-        action="store_true",
-        help="Use the default chat template",
-    )
-    parser.add_argument(
         "--chat-template-config",
         help="Additional config for `apply_chat_template`. Should be a dictionary of"
         " string keys to values represented as a JSON decodable string.",

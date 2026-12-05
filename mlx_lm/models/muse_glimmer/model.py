@@ -3,7 +3,7 @@
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm.cache import ModelCacheHandle
+from mlx_lm.cache import Mask, ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.muse_glimmer import checkpoint
@@ -32,12 +32,12 @@ class MuseGlimmerTextModel(nn.Module):
         # Scaleless RMSNorm on the embeddings (not Gemma's sqrt scaling).
         h = mx.fast.rms_norm(h, None, self.embed_eps)
 
-        masks = self._masks(h, cache)
+        masks = self._masks(h, cache=cache)
         for layer, c, mask in zip(self.layers, cache, masks):
             h = layer(h, mask=mask, cache=c)
         return self.norm(h)
 
-    def _masks(self, h, cache):
+    def _masks(self, h: mx.array, *, cache: ModelCacheHandle) -> list[Mask | None]:
         made, out = {}, []
         for layer, c in zip(self.layers, cache):
             t = layer.self_attn.layer_type
@@ -91,11 +91,3 @@ class Model(BaseModel):
     @property
     def layers(self):
         return self.model.language_model.layers
-
-    @property
-    def head_dim(self):
-        return self.args.head_dim
-
-    @property
-    def n_kv_heads(self):
-        return self.args.num_key_value_heads

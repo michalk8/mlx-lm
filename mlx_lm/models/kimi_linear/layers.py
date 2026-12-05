@@ -65,7 +65,7 @@ class ShortConv1d(nn.Module):
         conv_input = mx.concatenate([state, x], axis=1)
         out = nn.silu(self.conv(conv_input))
         n_keep = self.kernel_size - 1
-        new_state = mx.contiguous(conv_input[:, -n_keep:, :])
+        new_state = conv_input[:, -n_keep:, :]
 
         return out, new_state
 

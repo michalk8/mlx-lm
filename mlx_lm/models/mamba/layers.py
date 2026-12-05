@@ -69,7 +69,7 @@ class MambaBlock(nn.Module):
         conv_cache, state_cache = cache[0], cache[1]
 
         output, (new_conv_cache, new_state_cache) = self._process_sequence(
-            x, conv_cache, state_cache
+            x, conv_cache=conv_cache, state_cache=state_cache
         )
 
         cache[0] = new_conv_cache
@@ -77,15 +77,14 @@ class MambaBlock(nn.Module):
 
         return output
 
-    def _process_sequence(self, x, conv_cache, state_cache):
+    def _process_sequence(
+        self, x: mx.array, *, conv_cache: mx.array, state_cache: mx.array
+    ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
         B, T, D = x.shape
         xz = self.in_proj(x)
         x, z = xz.split(indices_or_sections=2, axis=-1)
         K = self.conv_kernel_size
-        if conv_cache is not None:
-            x_full = mx.concatenate([conv_cache, x], axis=1)
-        else:
-            x_full = mx.pad(x, [(0, 0), (K - 1, 0), (0, 0)])
+        x_full = mx.concatenate([conv_cache, x], axis=1)
         conv_out = self.conv1d(x_full)
         new_conv_cache = x_full[:, -(K - 1) :, :]
         x = nn.silu(conv_out)
@@ -99,7 +98,7 @@ class MambaBlock(nn.Module):
         z = self.out_proj(swiglu(z, y))
         return z, (new_conv_cache, current_state)
 
-    def ssm_step(self, x, A, state=None):
+    def ssm_step(self, x, A, state):
         D = self.D
         deltaBC = self.x_proj(x)
         delta, B, C = mx.split(
@@ -114,8 +113,7 @@ class MambaBlock(nn.Module):
             C = mx.fast.rms_norm(C, weight=None, eps=eps)
         delta = nn.softplus(self.dt_proj(delta))
         new_state = mx.expand_dims(delta * x, -1) * mx.expand_dims(B, 1)
-        if state is not None:
-            new_state += state * mx.exp(mx.expand_dims(delta, -1) * A)
+        new_state += state * mx.exp(mx.expand_dims(delta, -1) * A)
         y = (new_state @ mx.expand_dims(C, -1)).squeeze(2)
         y = y + D * x
         return y.astype(x.dtype), new_state

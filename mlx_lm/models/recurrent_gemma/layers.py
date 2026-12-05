@@ -61,21 +61,12 @@ def rnn_scan(x, a, h0):
 
     if x.shape[1] == 1:
         # Using scan in sampling mode.
-        if h0 is None:
-            return x, x[:, 0]
-
-        else:
-            y = a * h0[:, None] + x
-            return y, y[:, -1]
+        y = a * h0[:, None] + x
+        return y, y[:, -1]
 
     else:
         # Using scan in linear mode.
-        if h0 is not None:
-            h_t = h0
-        else:
-            B, _, D = x.shape
-            h_t = mx.zeros((B, D), dtype=x.dtype)
-
+        h_t = h0
         y = mx.zeros_like(x)
         for t in range(x.shape[1]):
             h_t = a[:, t] * h_t + x[:, t]
@@ -110,7 +101,7 @@ class RGLRU(nn.Module):
         self.recurrent_gate_bias = mx.zeros((self.num_heads, self.head_dim))
 
     def __call__(
-        self, x: mx.array, *, cache: mx.array, offset: int | mx.array = 0
+        self, x: mx.array, *, cache: mx.array, offset: mx.array
     ) -> tuple[mx.array, mx.array]:
         B, L, _ = x.shape
 
@@ -135,7 +126,7 @@ class RGLRU(nn.Module):
 
         # Apply gamma normalization to the input, except at position 0.
         multiplier = mx.sqrt(1 - a_square)
-        positions = mx.array(offset).reshape(-1, 1) + mx.arange(L)
+        positions = offset[:, None] + mx.arange(L)
         multiplier = mx.where(positions[..., None] == 0, 1.0, multiplier)
         normalized_x = gated_x * multiplier.astype(x.dtype)
 
@@ -175,14 +166,7 @@ class RecurrentBlock(nn.Module):
             num_heads=self.num_heads,
         )
 
-    def __call__(
-        self,
-        x: mx.array,
-        *,
-        cache: StateCacheHandle,
-        mask: Mask | None = None,
-        offset: int | mx.array = 0,
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         # y branch.
         y = self.linear_y(x)
         y = nn.gelu_approx(y)
@@ -190,7 +174,7 @@ class RecurrentBlock(nn.Module):
         # x branch.
         x = self.linear_x(x)
         x, cache[0] = self.conv_1d(x=x, cache=cache[0])
-        x, cache[1] = self.rg_lru(x=x, cache=cache[1], offset=offset)
+        x, cache[1] = self.rg_lru(x=x, cache=cache[1], offset=cache.offset)
 
         x = x * y
         x = self.linear_out(x)
@@ -235,12 +219,7 @@ class LocalAttentionBlock(nn.Module):
         )
 
     def __call__(
-        self,
-        x: mx.array,
-        *,
-        cache: KVCacheHandle,
-        mask: Mask | None = None,
-        offset: int | mx.array = 0,
+        self, x: mx.array, *, mask: Mask | None = None, cache: KVCacheHandle
     ) -> mx.array:
         B, L, D = x.shape
 
@@ -250,8 +229,8 @@ class LocalAttentionBlock(nn.Module):
         keys = keys.reshape(B, L, 1, -1).transpose(0, 2, 1, 3)
         values = values.reshape(B, L, 1, -1).transpose(0, 2, 1, 3)
 
-        queries = self.rope(queries, offset=offset)
-        keys = self.rope(keys, offset=offset)
+        queries = self.rope(queries, offset=cache.offset)
+        keys = self.rope(keys, offset=cache.offset)
         keys, values = cache.update_and_fetch(keys, values)
 
         output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
@@ -343,17 +322,17 @@ class ResidualBlock(nn.Module):
         self,
         x: mx.array,
         *,
-        cache: KVCacheHandle | StateCacheHandle,
         mask: Mask | None = None,
-        offset: int | mx.array = 0,
+        cache: KVCacheHandle | StateCacheHandle,
     ) -> mx.array:
         raw_x = x
 
         inputs_normalized = self.temporal_pre_norm(raw_x)
 
-        x = self.temporal_block(
-            inputs_normalized, cache=cache, mask=mask, offset=offset
-        )
+        if self.temporal_block_type == "recurrent":
+            x = self.temporal_block(inputs_normalized, cache=cache)
+        else:
+            x = self.temporal_block(inputs_normalized, mask=mask, cache=cache)
         residual = x + raw_x
 
         x = self.channel_pre_norm(residual)
@@ -408,9 +387,7 @@ class Griffin(nn.Module):
             x, cache[self.swa_idx], window_size=self.window_size
         )
 
-        offset = cache[self.swa_idx].offset
-
         for i, block in enumerate(self.layers):
-            x = block(x, mask=mask, cache=cache[i], offset=offset)
+            x = block(x, mask=mask, cache=cache[i])
 
         return self.final_norm(x)

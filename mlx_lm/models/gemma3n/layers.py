@@ -2,12 +2,11 @@
 
 import math
 from functools import partial
-from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
+from mlx_lm.cache import Encoded, KVCache, KVCacheHandle, Mask, TokenStorageFactory
 from mlx_lm.models.gemma3n.config import TextConfig
 
 __all__ = [
@@ -72,9 +71,8 @@ class Gemma3nAttention(nn.Module):
         *,
         mask: Mask | None = None,
         cache: KVCacheHandle,
-        offset: int | mx.array = 0,
-        shared_kv: tuple[Any, Any] | None = None,
-    ) -> tuple[mx.array, tuple[Any, Any]]:
+        shared_kv: tuple[Encoded, Encoded] | None = None,
+    ) -> tuple[mx.array, tuple[Encoded, Encoded]]:
         """The output and the keys and values it attends to: for a KV-shared
         layer, ``shared_kv``, those of the layer whose cache it shares."""
         B, L, _ = x.shape
@@ -90,7 +88,7 @@ class Gemma3nAttention(nn.Module):
             keys = self.k_proj(x).reshape(B, L, -1, self.head_dim)
             keys = self.k_norm(keys)
             keys = keys.transpose(0, 2, 1, 3)
-            keys = self.rope(keys, offset=offset)
+            keys = self.rope(keys, offset=cache.offset)
 
             values = self.v_proj(x).reshape(B, L, -1, self.head_dim)
             values = self.v_norm(values)
@@ -99,7 +97,7 @@ class Gemma3nAttention(nn.Module):
             keys, values = cache.update_and_fetch(keys, values)
 
         queries = queries.transpose(0, 2, 1, 3)
-        queries = self.rope(queries, offset=offset)
+        queries = self.rope(queries, offset=cache.offset)
 
         output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
 
@@ -302,9 +300,8 @@ class Gemma3nDecoderLayer(nn.Module):
         mask: Mask | None = None,
         cache: KVCacheHandle,
         per_layer_input: mx.array | None = None,
-        offset: int | mx.array = 0,
-        shared_kv: tuple[Any, Any] | None = None,
-    ) -> tuple[mx.array, tuple[Any, Any]]:
+        shared_kv: tuple[Encoded, Encoded] | None = None,
+    ) -> tuple[mx.array, tuple[Encoded, Encoded]]:
         predictions = self.altup.predict(x)
         active_prediction = predictions[self.config.altup_active_idx]
 
@@ -315,7 +312,6 @@ class Gemma3nDecoderLayer(nn.Module):
             active_prediction_normed,
             mask=mask,
             cache=cache,
-            offset=offset,
             shared_kv=shared_kv,
         )
 

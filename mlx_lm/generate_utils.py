@@ -1,7 +1,6 @@
 # Copyright © 2023 Apple Inc.
 
 from dataclasses import dataclass
-from typing import Self
 
 __all__ = ["BatchStats"]
 
@@ -67,13 +66,3 @@ class BatchStats:
     def overhead_time(self) -> float:
         """Interval time spent neither decoding nor processing prompts."""
         return max(0.0, self.wall_time - self.prompt_time - self.decode_time)
-
-    def __iadd__(self, other: "BatchStats") -> Self:
-        self.prompt_tokens += other.prompt_tokens
-        self.prompt_time += other.prompt_time
-        self.generation_tokens += other.generation_tokens
-        self.generation_steps += other.generation_steps
-        self.decode_time += other.decode_time
-        self.wall_time += other.wall_time
-        self.peak_memory = max(self.peak_memory, other.peak_memory)
-        return self

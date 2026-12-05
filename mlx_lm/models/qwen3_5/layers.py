@@ -86,7 +86,7 @@ class GatedDeltaNet(nn.Module):
 
         conv_input = mx.concatenate([cache[0], qkv], axis=1)
         n_keep = self.conv_kernel_size - 1
-        cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
+        cache[0] = conv_input[:, -n_keep:, :]
         conv_out = nn.silu(self.conv1d(conv_input))
 
         q, k, v = [

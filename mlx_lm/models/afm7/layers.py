@@ -7,7 +7,7 @@ from itertools import accumulate
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
+from mlx_lm.cache import Encoded, KVCache, KVCacheHandle, Mask, TokenStorageFactory
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.rope import initialize_rope
 from mlx_lm.models.afm7.config import ModelArgs
@@ -275,8 +275,8 @@ class KVReuseAttention(nn.Module):
     def __call__(
         self,
         x: mx.array,
-        keys: mx.array,
-        values: mx.array,
+        keys: Encoded,
+        values: Encoded,
         *,
         mask: Mask | None = None,
         cache: KVCacheHandle,
@@ -307,8 +307,8 @@ class KVReuseTransformerBlock(nn.Module):
     def __call__(
         self,
         x: mx.array,
-        keys: mx.array,
-        values: mx.array,
+        keys: Encoded,
+        values: Encoded,
         *,
         mask: Mask | None = None,
         cache: KVCacheHandle,

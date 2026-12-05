@@ -100,9 +100,9 @@ class BailingKDA(nn.Module):
 
     def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         batch, length, _ = x.shape
-        q = self._causal_conv(self.q_proj(x), self.q_conv1d, cache, 0)
-        k = self._causal_conv(self.k_proj(x), self.k_conv1d, cache, 1)
-        v = self._causal_conv(self.v_proj(x), self.v_conv1d, cache, 2)
+        q = self._causal_conv(self.q_proj(x), self.q_conv1d, cache=cache, index=0)
+        k = self._causal_conv(self.k_proj(x), self.k_conv1d, cache=cache, index=1)
+        v = self._causal_conv(self.v_proj(x), self.v_conv1d, cache=cache, index=2)
         q = q.reshape(batch, length, self.num_heads, self.head_dim)
         k = k.reshape(batch, length, self.num_heads, self.head_dim)
         v = v.reshape(batch, length, self.num_heads, self.head_dim)
@@ -151,11 +151,11 @@ class BailingKDA(nn.Module):
         )
 
     def _causal_conv(
-        self, x: mx.array, conv: nn.Conv1d, cache: StateCacheHandle, cache_index: int
+        self, x: mx.array, conv: nn.Conv1d, *, cache: StateCacheHandle, index: int
     ) -> mx.array:
-        conv_input = mx.concatenate([cache[cache_index], x], axis=1)
+        conv_input = mx.concatenate([cache[index], x], axis=1)
         keep = self.conv_kernel_size - 1
-        cache[cache_index] = mx.contiguous(conv_input[:, -keep:, :])
+        cache[index] = conv_input[:, -keep:, :]
         return nn.silu(conv(conv_input))
 
 

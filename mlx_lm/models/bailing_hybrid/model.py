@@ -25,45 +25,34 @@ class LanguageModel(PipelineMixin, nn.Module):
             DecoderLayer(args, layer_idx=i) for i in range(args.num_hidden_layers)
         ]
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
-        self.layer_group_size = args.layer_group_size
         self._set_attn_idx()
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.word_embeddings(inputs)
 
-        attn_cache = cache[self._attn_idx] if self._attn_idx is not None else None
-        attn_mask = create_attention_mask(h, attn_cache, return_array=True)
-        offset = attn_cache.offset if attn_cache is not None else 0
+        attn_mask = (
+            create_attention_mask(h, cache[self._attn_idx], return_array=True)
+            if self._attn_idx is not None
+            else None
+        )
 
         h = self.pipeline_receive(h)
 
         for layer, c in zip(self.pipeline_layers, cache):
-            h = layer(h, mask=attn_mask, cache=c, offset=offset)
+            h = layer(h, mask=attn_mask, cache=c)
 
         h = self.pipeline_send(h, cache=cache[-1])
 
         return self.norm(h)
 
     def _set_attn_idx(self):
-        # The first MLA layer, to size the mask and read the offset.
+        # The first MLA layer, to size the mask.
         layers = self.pipeline_layers
         self._attn_idx = next((i for i, l in enumerate(layers) if l.is_global), None)
 
     def pipeline(self, group, split=None):
-        if split is None:
-            # Every rank needs an MLA layer for the position offset.
-            size = group.size()
-            n_groups, tail = divmod(len(self.layers), self.layer_group_size)
-            base, extra = divmod(n_groups, size)
-            split = [
-                (base + (1 if r < extra else 0)) * self.layer_group_size
-                for r in range(size)
-            ]
-            split[0] += tail
         super().pipeline(group, split=split)
         self._set_attn_idx()
-        if self._attn_idx is None:
-            raise ValueError(f"split {split} leaves a rank without an MLA layer")
 
 
 class Model(BaseModel):

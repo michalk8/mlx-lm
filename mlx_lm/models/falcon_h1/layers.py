@@ -130,7 +130,7 @@ class FalconH1Mixer(nn.Module):
             axis=-1,
         )
 
-        conv_output = self._conv(conv_input, cache)
+        conv_output = self._conv(conv_input, cache=cache)
 
         hidden_states, B, C = mx.split(
             conv_output,
@@ -141,7 +141,7 @@ class FalconH1Mixer(nn.Module):
             axis=-1,
         )
 
-        y = self._ssm(hidden_states, B, C, dt, cache)
+        y = self._ssm(hidden_states, B, C, dt, cache=cache)
 
         if self.mamba_rms_norm:
             y = self.norm(y, gate)
@@ -150,7 +150,7 @@ class FalconH1Mixer(nn.Module):
 
         return self.out_proj(y)
 
-    def _conv(self, conv_input: mx.array, cache: StateCacheHandle) -> mx.array:
+    def _conv(self, conv_input: mx.array, *, cache: StateCacheHandle) -> mx.array:
         padded_input = mx.concatenate([cache[0], conv_input], axis=1)
         n_keep = self.conv_kernel_size - 1
         cache[0] = padded_input[:, -n_keep:, :]
@@ -164,6 +164,7 @@ class FalconH1Mixer(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
+        *,
         cache: StateCacheHandle,
     ) -> mx.array:
         batch_size, seq_len, _ = hidden_states.shape

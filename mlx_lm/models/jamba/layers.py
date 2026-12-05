@@ -138,10 +138,7 @@ class JambaMambaMixer(nn.Module):
         xz = self.in_proj(x)
         x, z = xz.split(indices_or_sections=2, axis=-1)
         K = self.conv_kernel_size
-        if conv_state is not None:
-            x_full = mx.concatenate([conv_state, x], axis=1)
-        else:
-            x_full = mx.pad(x, [(0, 0), (K - 1, 0), (0, 0)])
+        x_full = mx.concatenate([conv_state, x], axis=1)
         conv_out = self.conv1d(x_full)
         conv_state = x_full[:, -(K - 1) :, :]
         x = nn.silu(conv_out)
@@ -150,7 +147,7 @@ class JambaMambaMixer(nn.Module):
         z = self.out_proj(swiglu(z, y))
         return z, (conv_state, ssm_state)
 
-    def ssm_step(self, x, A, state=None):
+    def ssm_step(self, x, A, state):
         T = x.shape[1]
         D = self.D
         deltaBC = self.x_proj(x)
@@ -166,8 +163,7 @@ class JambaMambaMixer(nn.Module):
 
         # TODO, speed up prefill with chunked scan
         for t in range(T):
-            if state is not None:
-                new_state[:, t] = fma(state, dtA[:, t], new_state[:, t])
+            new_state[:, t] = fma(state, dtA[:, t], new_state[:, t])
             state = new_state[:, t]
         y = (new_state @ mx.expand_dims(C, -1)).squeeze(-1)
         y = y + D * x

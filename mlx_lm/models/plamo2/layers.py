@@ -101,7 +101,7 @@ class Mamba(nn.Module):
         )
 
         x = x.reshape(bsize, -1, self.num_heads * self.hidden_size_per_head)
-        x = self._conv(x, cache)
+        x = self._conv(x, cache=cache)
 
         BCdt = self.bcdt_proj(x)
         B, C, dt = mx.split(BCdt, [self.d_state, self.d_state * 2], axis=-1)
@@ -112,7 +112,7 @@ class Mamba(nn.Module):
 
         # (bsize, length, num_heads)
         dt = self.dt_proj(dt)
-        out = self._ssm(x, B, C, dt, cache)
+        out = self._ssm(x, B, C, dt, cache=cache)
 
         out = swiglu(z.flatten(-2), out)
         return self.out_proj(out)
@@ -130,7 +130,7 @@ class Mamba(nn.Module):
             )
         )
 
-    def _conv(self, conv_input: mx.array, cache: StateCacheHandle) -> mx.array:
+    def _conv(self, conv_input: mx.array, *, cache: StateCacheHandle) -> mx.array:
         padded_input = mx.concatenate([cache[0], conv_input], axis=1)
         n_keep = self.conv_kernel_size - 1
         cache[0] = padded_input[:, -n_keep:, :]
@@ -144,6 +144,7 @@ class Mamba(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
+        *,
         cache: StateCacheHandle,
     ) -> mx.array:
         batch_size, seq_len, _ = x.shape

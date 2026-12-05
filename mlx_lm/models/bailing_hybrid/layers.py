@@ -332,13 +332,7 @@ class LinearAttention(nn.Module):
         )
         self._slope = self._get_slopes()
 
-    def __call__(
-        self,
-        x: mx.array,
-        *,
-        cache: StateCacheHandle,
-        offset: int | mx.array = 0,
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         B, L, _ = x.shape
 
         qkv = self.query_key_value(x).reshape(
@@ -364,8 +358,8 @@ class LinearAttention(nn.Module):
             queries = self.query_layernorm(queries)
             keys = self.key_layernorm(keys)
 
-        queries = self.rope(queries, offset=offset)
-        keys = self.rope(keys, offset=offset)
+        queries = self.rope(queries, offset=cache.offset)
+        keys = self.rope(keys, offset=cache.offset)
 
         output, cache[0] = recurrent_gla(
             q=queries,
@@ -521,12 +515,11 @@ class DecoderLayer(nn.Module):
         *,
         mask: mx.array | None = None,
         cache: RawKVCacheHandle | StateCacheHandle,
-        offset: int | mx.array = 0,
     ) -> mx.array:
         if self.is_global:
             r = self.attention(self.input_layernorm(x), mask=mask, cache=cache)
         else:
-            r = self.attention(self.input_layernorm(x), cache=cache, offset=offset)
+            r = self.attention(self.input_layernorm(x), cache=cache)
         h = x + r
         r = self.mlp(self.post_attention_layernorm(h))
         return h + r

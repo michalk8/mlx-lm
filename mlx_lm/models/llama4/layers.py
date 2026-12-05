@@ -97,7 +97,7 @@ class Attention(nn.Module):
             keys = mx.fast.rms_norm(keys, weight=None, eps=1e-6)
 
         if self.attn_temperature_tuning and not self.use_rope:
-            positions = mx.array(offset).reshape(-1, 1) + mx.arange(1, L + 1)
+            positions = offset[:, None] + mx.arange(1, L + 1)
             attn_scales = (
                 mx.log(mx.floor(positions / self.floor_scale) + 1.0) * self.attn_scale
                 + 1.0

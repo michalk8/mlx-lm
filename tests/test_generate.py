@@ -155,8 +155,6 @@ class TestGenerate(unittest.TestCase):
 
         # Always proposes token 0, so the target rejects the drafts.
         class RejectedDraft:
-            layers = model.layers
-
             def create_cache(self, *, token_storage=DenseTokenStorage):
                 return model.create_cache(token_storage=token_storage)
 

@@ -100,15 +100,15 @@ class Attention(nn.Module):
 
     def _block_sparse_attention(
         self,
-        queries,
-        keys,
-        values,
+        queries: mx.array,
+        keys: mx.array,
+        values: mx.array,
         *,
-        scale,
-        mask,
-        query_positions,
-        key_positions,
-    ):
+        scale: float,
+        mask: mx.array | None,
+        query_positions: mx.array,
+        key_positions: mx.array,
+    ) -> mx.array:
         queries = scale * queries
         B = queries.shape[0]
         L = queries.shape[2]

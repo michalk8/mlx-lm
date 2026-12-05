@@ -32,7 +32,7 @@ class Llama4TextModel(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
-        chunk_mask = self._chunk_mask(h, cache)
+        chunk_mask = self._chunk_mask(h, cache=cache)
         global_mask = create_attention_mask(h, cache[3])
 
         for idx, (layer, c) in enumerate(zip(self.layers, cache)):
@@ -42,7 +42,7 @@ class Llama4TextModel(nn.Module):
 
         return self.norm(h)
 
-    def _chunk_mask(self, h: mx.array, cache: ModelCacheHandle) -> mx.array:
+    def _chunk_mask(self, h: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         """The chunked layers' mask: a query sees the keys of its own chunk."""
         chunk_size = self.attention_chunk_size
         num_queries = h.shape[1]

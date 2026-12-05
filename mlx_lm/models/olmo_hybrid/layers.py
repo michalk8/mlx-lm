@@ -106,9 +106,9 @@ class GatedDeltaNet(nn.Module):
         k = self.k_proj(x)
         v = self.v_proj(x)
 
-        q = self._apply_conv1d(q, self.q_conv1d, cache, 0)
-        k = self._apply_conv1d(k, self.k_conv1d, cache, 1)
-        v = self._apply_conv1d(v, self.v_conv1d, cache, 2)
+        q = self._apply_conv1d(q, self.q_conv1d, cache=cache, index=0)
+        k = self._apply_conv1d(k, self.k_conv1d, cache=cache, index=1)
+        v = self._apply_conv1d(v, self.v_conv1d, cache=cache, index=2)
 
         q = q.reshape(B, S, self.num_k_heads, self.head_k_dim)
         k = k.reshape(B, S, self.num_k_heads, self.head_k_dim)
@@ -144,12 +144,13 @@ class GatedDeltaNet(nn.Module):
         self,
         x: mx.array,
         conv: nn.Conv1d,
+        *,
         cache: StateCacheHandle,
         index: int,
     ) -> mx.array:
         padded = mx.concatenate([cache[index], x], axis=1)
         n_keep = self.conv_kernel_size - 1
-        cache[index] = mx.contiguous(padded[:, -n_keep:, :])
+        cache[index] = padded[:, -n_keep:, :]
 
         return nn.silu(conv(padded))
 

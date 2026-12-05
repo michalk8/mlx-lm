@@ -35,8 +35,7 @@ class GPT2Model(nn.Module):
 
         hidden_states = self.wte(inputs)
 
-        offset = mx.array(cache[0].offset)
-        position_ids = mx.arange(L) + offset[..., None]
+        position_ids = cache[0].offset[:, None] + mx.arange(L)
 
         hidden_states += self.wpe(position_ids)
 

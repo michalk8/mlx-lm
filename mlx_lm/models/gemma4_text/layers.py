@@ -103,8 +103,7 @@ class Attention(nn.Module):
         mask: Mask | None = None,
         cache: KVCacheHandle,
         shared_kv: tuple[Encoded, Encoded] | None = None,
-        offset: mx.array | None = None,
-    ) -> tuple[mx.array, tuple[Encoded, Encoded], mx.array]:
+    ) -> tuple[mx.array, tuple[Encoded, Encoded]]:
         B, L, _ = x.shape
 
         queries = self.q_proj(x).reshape(B, L, self.n_heads, self.head_dim)
@@ -122,17 +121,15 @@ class Attention(nn.Module):
             if not self.use_k_eq_v:
                 values = self.v_proj(x).reshape(B, L, self.n_kv_heads, self.head_dim)
 
-            offset = mx.array(cache.offset)
-
             keys = self.k_norm(keys)
             keys = keys.transpose(0, 2, 1, 3)
-            keys = self.rope(keys, offset=offset)
+            keys = self.rope(keys, offset=cache.offset)
 
             values = self.v_norm(values)
             values = values.transpose(0, 2, 1, 3)
 
         queries = queries.transpose(0, 2, 1, 3)
-        queries = self.rope(queries, offset=offset)
+        queries = self.rope(queries, offset=cache.offset)
 
         if shared_kv is None:
             keys, values = cache.update_and_fetch(keys, values)
@@ -140,7 +137,7 @@ class Attention(nn.Module):
         output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
 
-        return self.o_proj(output), (keys, values), offset
+        return self.o_proj(output), (keys, values)
 
 
 class MLP(nn.Module):
@@ -284,14 +281,11 @@ class DecoderLayer(nn.Module):
         cache: KVCacheHandle,
         per_layer_input: mx.array | None = None,
         shared_kv: tuple[Encoded, Encoded] | None = None,
-        offset: mx.array | None = None,
-    ) -> tuple[mx.array, tuple[Encoded, Encoded], mx.array]:
+    ) -> tuple[mx.array, tuple[Encoded, Encoded]]:
         residual = x
 
         h = self.input_layernorm(x)
-        h, shared_kv, offset = self.self_attn(
-            h, mask=mask, cache=cache, shared_kv=shared_kv, offset=offset
-        )
+        h, shared_kv = self.self_attn(h, mask=mask, cache=cache, shared_kv=shared_kv)
         h = self.post_attention_layernorm(h)
         h = residual + h
 
@@ -333,7 +327,7 @@ class DecoderLayer(nn.Module):
         if self.layer_scalar is not None:
             h = h * self.layer_scalar
 
-        return h, shared_kv, offset
+        return h, shared_kv
 
     def layer_cache(
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory

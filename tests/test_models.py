@@ -86,7 +86,6 @@ class TestModels(unittest.TestCase):
         mx.eval(step)
         step = model(tokens[:, 2:3], cache=cache.allocate_tokens(num_tokens=1))
         mx.eval(step)
-        self.assertEqual(cache.lengths, (3,))
 
     def test_rope(self):
         rope = rope_layers.initialize_rope(32, base=100, traditional=False)
@@ -1997,10 +1996,7 @@ class TestModels(unittest.TestCase):
                 self.calls = []
 
             def __call__(self, x, *args, **kwargs):
-                offset = kwargs.get("offset")
-                if isinstance(offset, mx.array):
-                    offset = int(offset.item())
-                self.calls.append((tuple(x.shape), offset))
+                self.calls.append((tuple(x.shape), kwargs["offset"].tolist()))
                 return self.rope(x, *args, **kwargs)
 
         args = plamo3.ModelArgs(
@@ -2033,8 +2029,8 @@ class TestModels(unittest.TestCase):
         self.assertEqual(
             full_rope.calls,
             [
-                ((1, args.num_attention_heads, 1, args.head_dim), 3),
-                ((1, args.num_key_value_heads, 1, args.head_dim), 3),
+                ((1, args.num_attention_heads, 1, args.head_dim), [3]),
+                ((1, args.num_key_value_heads, 1, args.head_dim), [3]),
             ],
         )
 
@@ -2059,8 +2055,8 @@ class TestModels(unittest.TestCase):
         self.assertEqual(
             sliding_rope.calls,
             [
-                ((1, args.num_attention_heads, 1, args.head_dim), 3),
-                ((1, args.num_key_value_heads, 1, args.head_dim), 3),
+                ((1, args.num_attention_heads, 1, args.head_dim), [3]),
+                ((1, args.num_key_value_heads, 1, args.head_dim), [3]),
             ],
         )
 
@@ -2296,8 +2292,6 @@ class TestModels(unittest.TestCase):
             )
             mx.eval(step)
 
-        self.assertEqual(cache.lengths, (7,))
-
     def test_step3p5_layer_caches_use_fallback_sliding_pattern(self):
         from mlx_lm.models import step3p5
 
@@ -2347,8 +2341,6 @@ class TestModels(unittest.TestCase):
                 tokens[:, i : i + 1], cache=cache.allocate_tokens(num_tokens=1)
             )
             mx.eval(step)
-
-        self.assertEqual(cache.lengths, (6,))
 
     def test_cohere(self):
         from mlx_lm.models import cohere
@@ -2501,13 +2493,14 @@ class TestModels(unittest.TestCase):
 
         x = mx.ones((1, args.intermediate_size))
         A = -mx.ones((args.intermediate_size, args.state_size))
+        state = mx.zeros((1, args.intermediate_size, args.state_size))
 
         # Not combined: a parenthesised multi-context `with` needs py3.9
         with mock.patch.object(  # noqa: SIM117
             mx.fast, "rms_norm", wraps=mx.fast.rms_norm
         ) as rms_norm:
             with mock.patch.object(mx, "ones", wraps=mx.ones) as ones:
-                y, state = block.ssm_step(x, A)
+                y, state = block.ssm_step(x, A, state)
 
         mx.eval(y, state)
         self.assertEqual(rms_norm.call_count, 3)

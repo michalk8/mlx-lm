@@ -3,7 +3,7 @@
 """
 Spin up the local server:
 
-    mlx_lm.server
+    mlx_lm.server --model <repo>
 
 Then run the benchmark:
 
@@ -117,7 +117,7 @@ async def make_request(
     session: aiohttp.ClientSession,
     url: str,
     api_key: str,
-    model: str,
+    model: str | None,
     prompt: str,
     max_tokens: int,
 ) -> Tuple[bool, float, list]:
@@ -129,11 +129,13 @@ async def make_request(
         - the time of every generated token
     """
     payload = {
-        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
         "stream": True,
     }
+    # Without a model, the server uses the one it serves.
+    if model is not None:
+        payload["model"] = model
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
     start_time = time.perf_counter()
@@ -173,7 +175,7 @@ async def make_request(
 async def run_benchmark(
     url: str,
     api_key: str,
-    model: str,
+    model: str | None,
     max_tokens: int,
     concurrency: int,
     total_requests: int,
@@ -271,7 +273,9 @@ def main():
         help="Chat completions API endpoint URL",
     )
     parser.add_argument("--api-key", default="none", help="API key")
-    parser.add_argument("--model", default="default_model", help="Model name")
+    parser.add_argument(
+        "--model", default=None, help="Model name (default: the one served)"
+    )
     parser.add_argument(
         "--max-tokens", type=int, default=100, help="Max tokens to generate"
     )

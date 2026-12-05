@@ -523,6 +523,7 @@ def speculative_generate_step(
     max_tokens: int = 256,
     sampler: Optional[Sampler] = None,
     logits_processors: Optional[List[LogitsProcessor]] = None,
+    max_kv_size: Optional[int] = None,
     prompt_cache: ModelCache | None = None,
     draft_cache: ModelCache | None = None,
     prefill_step_size: int = 512,
@@ -546,12 +547,16 @@ def speculative_generate_step(
         logits_processors (List[LogitsProcessor], optional):
           A list of functions that take tokens and logits and return the processed
           logits. Default: ``None``.
+        max_kv_size (int, optional): Maximum size of the key-value cache, in the
+          caches made here. Old entries (except the first 4 tokens) will be
+          overwritten.
         prompt_cache (ModelCache, optional): The model's cache, as for
           :func:`generate_step`, able to roll back ``num_draft_tokens``.
-          Default: a new ``ModelCache`` with ``kv_bits``.
+          Default: a new ``ModelCache`` with ``max_kv_size`` and ``kv_bits``.
         draft_cache (ModelCache, optional): The draft model's cache, able to
           roll back ``num_draft_tokens - 1`` and holding as many tokens as
-          ``prompt_cache``. Default: a new ``ModelCache`` with ``kv_bits``.
+          ``prompt_cache``. Default: a new ``ModelCache`` with ``max_kv_size``
+          and ``kv_bits``.
         prefill_step_size (int): Step size for processing the prompt.
         kv_bits (int, optional): Number of bits to use for KV cache quantization,
           in the caches made here. None implies no cache quantization.
@@ -568,16 +573,19 @@ def speculative_generate_step(
     y = prompt.astype(mx.uint32)
     prev_tokens = y[:-1] if logits_processors else None
 
-    if kv_bits is not None and (prompt_cache is not None or draft_cache is not None):
+    given_cache = prompt_cache is not None or draft_cache is not None
+    if given_cache and (kv_bits is not None or max_kv_size is not None):
         raise ValueError(
-            "A given ModelCache has its encoding from the token storage it "
-            "was made with: give kv_bits to that instead."
+            "A given ModelCache has its size cap and encoding from the "
+            "token storage it was made with: give max_kv_size and kv_bits "
+            "to that instead."
         )
 
     # The model drops up to every draft token, the drafter one fewer.
     model_rollback = num_draft_tokens
     draft_rollback = max(num_draft_tokens - 1, 0)
     storage_options = {
+        "max_kv_size": max_kv_size,
         "bits": kv_bits,
         "group_size": kv_group_size,
         "quantize_from": quantized_kv_start,
@@ -786,7 +794,6 @@ def stream_generate(
             (token, logprobs, False) for token, logprobs in token_generator
         )
     else:
-        kwargs.pop("max_kv_size", None)
         kwargs.pop("prompt_progress_callback", None)
         if kwargs.pop("input_embeddings", None) is not None:
             raise ValueError("Speculative decoding does not support input embeddings.")

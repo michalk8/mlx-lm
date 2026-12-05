@@ -6,7 +6,6 @@ from mlx.nn.layers.distributed import sum_gradients
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
 from mlx_lm.kernels.expert_routing import expert_routing
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.models.flint.config import ModelArgs
@@ -76,11 +75,10 @@ class Attention(nn.Module):
 
         keys, values = cache.update_and_fetch(keys, values)
 
-        output = scaled_dot_product_attention(
+        output = cache.attention(
             queries,
             keys,
             values,
-            cache=cache,
             scale=self.scale,
             mask=mask,
             sinks=self.softmax_offset,

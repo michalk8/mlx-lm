@@ -14,7 +14,6 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import precise_swiglu, swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
@@ -232,9 +231,7 @@ class Qwen3NextAttention(nn.Module):
         keys = self.rope(keys, offset=cache.offset)
         keys, values = cache.update_and_fetch(keys, values)
 
-        output = scaled_dot_product_attention(
-            queries, keys, values, cache=cache, scale=self.scale, mask=mask
-        )
+        output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
 
         return self.o_proj(output * mx.sigmoid(gate))

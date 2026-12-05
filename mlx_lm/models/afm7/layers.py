@@ -3,13 +3,11 @@
 import math
 from functools import partial
 from itertools import accumulate
-from typing import Union
 
 import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.rope import initialize_rope
 from mlx_lm.models.afm7.config import ModelArgs
@@ -220,9 +218,7 @@ class Attention(nn.Module):
         values = fake_8bit_quant(values, self.quant_value_scale)
         keys, values = cache.update_and_fetch(keys, values)
 
-        output = scaled_dot_product_attention(
-            queries, keys, values, cache=cache, scale=self.scale, mask=mask
-        )
+        output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
 
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.out_proj(output)
@@ -281,21 +277,18 @@ class KVReuseAttention(nn.Module):
         x: mx.array,
         keys: mx.array,
         values: mx.array,
-        offset: Union[int, mx.array],
-        mask: Mask | None = None,
         *,
+        mask: Mask | None = None,
         cache: KVCacheHandle,
     ) -> mx.array:
         B, L, D = x.shape
 
         queries = self.q_proj(x)
         queries = queries.reshape(B, L, self.n_heads, -1).transpose(0, 2, 1, 3)
-        queries = self.q_norm(self.rope(queries, offset=offset))
+        queries = self.q_norm(self.rope(queries, offset=cache.offset))
 
         # The cache that holds them reads keys and values in their encoding.
-        output = scaled_dot_product_attention(
-            queries, keys, values, cache=cache, scale=self.scale, mask=mask
-        )
+        output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
 
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.out_proj(output)
@@ -316,13 +309,12 @@ class KVReuseTransformerBlock(nn.Module):
         x: mx.array,
         keys: mx.array,
         values: mx.array,
-        offset: Union[int, mx.array],
-        mask: Mask | None = None,
         *,
+        mask: Mask | None = None,
         cache: KVCacheHandle,
     ) -> mx.array:
         r = self.self_attn(
-            self.input_layernorm(x), keys, values, offset, mask, cache=cache
+            self.input_layernorm(x), keys, values, mask=mask, cache=cache
         )
         h = x + r
         r = self.mlp(self.post_attention_layernorm(h))

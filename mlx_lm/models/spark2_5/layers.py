@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.models.spark2_5.config import ModelArgs
 
 __all__ = [
@@ -94,14 +93,7 @@ class Attention(nn.Module):
 
         keys, values = cache.update_and_fetch(keys, values)
 
-        output = scaled_dot_product_attention(
-            queries,
-            keys,
-            values,
-            cache=cache,
-            scale=self.scale,
-            mask=mask,
-        )
+        output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
         output = mx.contiguous(output.transpose(0, 2, 1, 3))
 
         gate = mx.sigmoid(self.g_proj(x).astype(mx.float32)).astype(output.dtype)

@@ -14,7 +14,6 @@ from mlx_lm.cache import (
     Mask,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import SwigluOAI, ZeroCenteredRMSNorm
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.rope import initialize_rope
@@ -138,9 +137,7 @@ class Attention(nn.Module):
         if self.is_sparse_attn:
             kv_cache.depends_on(*index_cache.keys)
 
-        out = scaled_dot_product_attention(
-            q, k, v, cache=kv_cache, scale=self.scale, mask=mask
-        )
+        out = kv_cache.attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(out)
 

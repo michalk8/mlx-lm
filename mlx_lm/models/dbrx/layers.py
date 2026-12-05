@@ -11,7 +11,7 @@ from mlx_lm.cache import (
     ModelCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import create_attention_mask, scaled_dot_product_attention
+from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import swiglu
 from mlx_lm.models.dbrx.config import ModelArgs
 
@@ -141,9 +141,7 @@ class Attention(nn.Module):
         keys = self.rope(keys, offset=cache.offset)
         keys, values = cache.update_and_fetch(keys, values)
 
-        output = scaled_dot_product_attention(
-            queries, keys, values, cache=cache, scale=self.scale, mask=mask
-        )
+        output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.out_proj(output)
 

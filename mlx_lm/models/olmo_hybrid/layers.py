@@ -12,7 +12,6 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import precise_swiglu
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
 from mlx_lm.layers.rope import initialize_rope
@@ -247,9 +246,7 @@ class Attention(nn.Module):
             k = self.rope(k, offset=cache.offset)
         k, v = cache.update_and_fetch(k, v)
 
-        output = scaled_dot_product_attention(
-            q, k, v, cache=cache, scale=self.scale, mask=mask
-        )
+        output = cache.attention(q, k, v, scale=self.scale, mask=mask)
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(output)
 

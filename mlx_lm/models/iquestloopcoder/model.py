@@ -61,7 +61,7 @@ class IQuestLoopCoderModel(nn.Module):
             k1, v1 = c.update_and_fetch(k1, v1)
             loop1_kv.append((k1, v1, c))
 
-            out = layer.self_attn.attention(q1, k1, v1, mask, cache=c)
+            out = layer.self_attn.attention(q1, k1, v1, mask=mask, cache=c)
             r = layer.self_attn.o_proj(out.transpose(0, 2, 1, 3).reshape(B, L, -1))
             h = h + r
             r = layer.mlp(layer.post_attention_layernorm(h))
@@ -73,15 +73,11 @@ class IQuestLoopCoderModel(nn.Module):
             h_norm = layer.input_layernorm(h)
             q2, k2, v2 = layer.self_attn.get_qkv(h_norm, c.offset)
             gate = gate_proj(q2)
-            attn_global = layer.self_attn.attention(q2, k1, v1, mask, cache=c1)
+            attn_global = layer.self_attn.attention(q2, k1, v1, mask=mask, cache=c1)
 
             k2, v2 = c.update_and_fetch(k2, v2)
             attn_local = layer.self_attn.attention(
-                q2,
-                k2,
-                v2,
-                window_mask,
-                cache=c,
+                q2, k2, v2, mask=window_mask, cache=c
             )
 
             mixed = _mix_attention(gate, attn_global, attn_local)

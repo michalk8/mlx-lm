@@ -7,7 +7,6 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import sum_gradients
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import SwigluOAI
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.rope import initialize_rope
@@ -75,8 +74,8 @@ class AttentionBlock(nn.Module):
         k = self.rope(k, offset=cache.offset)
         k, v = cache.update_and_fetch(k, v)
 
-        v_hat = scaled_dot_product_attention(
-            q, k, v, cache, self.sm_scale, mask=mask, sinks=self.sinks
+        v_hat = cache.attention(
+            q, k, v, scale=self.sm_scale, mask=mask, sinks=self.sinks
         )
 
         return self.o_proj(v_hat.swapaxes(1, 2).reshape(B, L, -1))

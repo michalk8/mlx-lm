@@ -88,7 +88,7 @@ class Compressor(nn.Module):
         self.kv_norm = nn.RMSNorm(args.head_dim, eps=args.rms_norm_eps)
 
     def __call__(
-        self, x: mx.array, start_pos: int, cache: CompressedCacheHandle
+        self, x: mx.array, *, start_pos: int, cache: CompressedCacheHandle
     ) -> tuple[Optional[mx.array], int]:
         """Pool each full group of ratio tokens into one latent. Return the
         latents, or None if no group is full, and the index of the first one."""

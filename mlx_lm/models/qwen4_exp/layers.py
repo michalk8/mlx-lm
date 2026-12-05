@@ -19,7 +19,6 @@ from mlx_lm.cache import (
     TokenStorageFactory,
 )
 from mlx_lm.kernels import sparse_attention
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
 from mlx_lm.models.qwen4_exp.config import TextArgs
@@ -344,9 +343,7 @@ class Attention(nn.Module):
             if selection is not None:
                 # The selection is causal: it replaces `mask`.
                 mask = _key_mask(*selection, kv_len)
-            out = scaled_dot_product_attention(
-                q, k, v, cache=kv_cache, scale=self.scale, mask=mask
-            )
+            out = kv_cache.attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, S, -1)
         return self.o_proj(out * mx.sigmoid(gate))
 

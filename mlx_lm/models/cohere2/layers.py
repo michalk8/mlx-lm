@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import swiglu
 from mlx_lm.models.cohere2.config import ModelArgs
 
@@ -67,13 +66,8 @@ class Attention(nn.Module):
         # TODO: maybe remove cast once fused mask is supported since attention
         # may be in higher precision
         sdpa_type = mx.float32 if queries.dtype == mx.float16 else queries.dtype
-        output = scaled_dot_product_attention(
-            queries.astype(sdpa_type),
-            keys,
-            values,
-            cache=cache,
-            scale=self.scale,
-            mask=mask,
+        output = cache.attention(
+            queries.astype(sdpa_type), keys, values, scale=self.scale, mask=mask
         ).astype(queries.dtype)
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(output)

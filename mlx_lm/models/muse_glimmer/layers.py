@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import ZeroCenteredRMSNorm
 from mlx_lm.models.muse_glimmer.config import ModelArgs
 
@@ -66,9 +65,7 @@ class Attention(nn.Module):
 
         k, v = cache.update_and_fetch(k, v)
 
-        out = scaled_dot_product_attention(
-            q, k, v, cache=cache, scale=self.scale, mask=mask
-        )
+        out = cache.attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)
 
         # Glimmer's output gate.

@@ -1,7 +1,5 @@
 # Copyright © 2023 Apple Inc.
 
-from typing import Any, Optional
-
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -12,7 +10,7 @@ from mlx_lm.cache import (
     ModelCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import create_attention_mask, scaled_dot_product_attention
+from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import swiglu
 from mlx_lm.models.olmo.config import ModelArgs
 
@@ -51,7 +49,7 @@ class TransformerBlock(nn.Module):
     def __call__(
         self, x: mx.array, *, mask: Mask | None = None, cache: KVCacheHandle
     ) -> mx.array:
-        r = self.attend(self.att_norm(x), mask, cache)
+        r = self.attend(self.att_norm(x), mask=mask, cache=cache)
         h = x + r
 
         x1, x2 = mx.split(self.ff_proj(self.ff_norm(h)), 2, axis=-1)
@@ -70,10 +68,7 @@ class TransformerBlock(nn.Module):
         )
 
     def attend(
-        self,
-        x: mx.array,
-        mask: Mask | None = None,
-        cache: Optional[Any] = None,
+        self, x: mx.array, *, mask: Mask | None = None, cache: KVCacheHandle
     ) -> mx.array:
         B, L, D = x.shape
 
@@ -88,9 +83,7 @@ class TransformerBlock(nn.Module):
         keys = self.rope(keys, offset=cache.offset)
         keys, values = cache.update_and_fetch(keys, values)
 
-        output = scaled_dot_product_attention(
-            queries, keys, values, cache=cache, scale=self.scale, mask=mask
-        )
+        output = cache.attention(queries, keys, values, scale=self.scale, mask=mask)
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.attn_out(output)
 

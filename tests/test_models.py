@@ -14,7 +14,7 @@ from mlx.utils import tree_flatten, tree_map
 from mlx_lm.cache import DenseTokenStorage, KVCache, ModelCache, make_token_storage
 from mlx_lm.kernels.gated_delta import gated_delta_kernel
 from mlx_lm.layers import rope as rope_layers
-from mlx_lm.layers.attention import create_causal_mask, scaled_dot_product_attention
+from mlx_lm.layers.attention import create_causal_mask
 from mlx_lm.layers.recurrent import (
     gated_delta_ops,
     gated_delta_update,
@@ -240,22 +240,8 @@ class TestModels(unittest.TestCase):
         q = 1e-1 * mx.random.normal(shape=(1, 4, 257, 32))
 
         mask = "causal"
-        out = scaled_dot_product_attention(
-            q,
-            k_up,
-            v_up,
-            cache=handle,
-            mask=mask,
-            scale=1.0,
-        )
-        qout = scaled_dot_product_attention(
-            q,
-            qk_up,
-            qv_up,
-            cache=quant_handle,
-            mask=mask,
-            scale=1.0,
-        )
+        out = handle.attention(q, k_up, v_up, scale=1.0, mask=mask)
+        qout = quant_handle.attention(q, qk_up, qv_up, scale=1.0, mask=mask)
         self.assertTrue(mx.allclose(out, qout, rtol=1e-2, atol=1e-2))
 
     def test_quantized_sdpa_gqa_batched_mask(self):
@@ -284,12 +270,8 @@ class TestModels(unittest.TestCase):
         mask = mx.ones((B, 1, L, L), dtype=mx.bool_)
         mask[1, :, :, L // 2 :] = False
 
-        out = scaled_dot_product_attention(
-            q, k_up, v_up, cache=handle, mask=mask, scale=1.0
-        )
-        qout = scaled_dot_product_attention(
-            q, qk_up, qv_up, cache=quant_handle, mask=mask, scale=1.0
-        )
+        out = handle.attention(q, k_up, v_up, scale=1.0, mask=mask)
+        qout = quant_handle.attention(q, qk_up, qv_up, scale=1.0, mask=mask)
         mx.eval(out, qout)
         self.assertEqual(qout.shape, (B, n_q_heads, L, D))
         self.assertTrue(mx.all(mx.isfinite(qout)).item())
@@ -320,12 +302,8 @@ class TestModels(unittest.TestCase):
         mask = causal[None] & ~(hidden[:, None, :] & ~mx.eye(L, dtype=mx.bool_))
         mask = mask[None]
 
-        out = scaled_dot_product_attention(
-            q, k_up, v_up, cache=handle, mask=mask, scale=1.0
-        )
-        qout = scaled_dot_product_attention(
-            q, qk_up, qv_up, cache=quant_handle, mask=mask, scale=1.0
-        )
+        out = handle.attention(q, k_up, v_up, scale=1.0, mask=mask)
+        qout = quant_handle.attention(q, qk_up, qv_up, scale=1.0, mask=mask)
         self.assertEqual(qout.shape, (B, n_q_heads, L, D))
         self.assertTrue(mx.allclose(out, qout, rtol=1e-2, atol=1e-2))
 

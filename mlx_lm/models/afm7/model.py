@@ -36,14 +36,12 @@ class AFMModel(nn.Module):
 
         mask = create_attention_mask(h, cache[0])
 
-        offset = cache[-1].offset
-
         for layer, c in zip(self.layers, cache):
             h = layer(h, mask=mask, cache=c)
 
         keys, values = cache[-1].keys_and_values()
         for layer in self.kv_reuse_layers:
-            h = layer(h, keys, values, offset, mask, cache=cache[-1])
+            h = layer(h, keys, values, mask=mask, cache=cache[-1])
 
         return self.output_norm(h)
 

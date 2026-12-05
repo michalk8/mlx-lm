@@ -1,13 +1,12 @@
 # Copyright © 2026 Apple Inc.
 
 from functools import partial
-from typing import Any, Optional, Tuple
+from typing import Tuple
 
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm.cache import KVCache, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
+from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
 from mlx_lm.layers.rope import initialize_rope
 from mlx_lm.models.iquestloopcoder.config import ModelArgs
 
@@ -79,12 +78,11 @@ class Attention(nn.Module):
         queries: mx.array,
         keys: mx.array,
         values: mx.array,
+        *,
         mask: Mask | None = None,
-        cache: Optional[Any] = None,
+        cache: KVCacheHandle,
     ) -> mx.array:
-        return scaled_dot_product_attention(
-            queries, keys, values, cache=cache, scale=self.scale, mask=mask
-        )
+        return cache.attention(queries, keys, values, scale=self.scale, mask=mask)
 
 
 @partial(mx.compile, shapeless=True)

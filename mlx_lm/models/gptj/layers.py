@@ -4,7 +4,6 @@ from mlx import core as mx
 from mlx import nn
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.rope import initialize_rope
 from mlx_lm.models.gptj.config import ModelArgs
 
@@ -70,9 +69,7 @@ class GPTJAttention(nn.Module):
         key = mx.concatenate([k_rot, k_pass], axis=-1)
         key, value = cache.update_and_fetch(key, value)
 
-        output = scaled_dot_product_attention(
-            query, key, value, cache=cache, scale=self.scale_attn, mask=mask
-        )
+        output = cache.attention(query, key, value, scale=self.scale_attn, mask=mask)
 
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.out_proj(output)

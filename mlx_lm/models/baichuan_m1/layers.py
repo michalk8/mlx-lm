@@ -14,7 +14,6 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import swiglu
 from mlx_lm.models.baichuan_m1.config import ModelArgs
 
@@ -98,9 +97,7 @@ class Attention(nn.Module):
             cache[0][0] = k_init[:, :, -1:, :]
             cache[0][1] = v_init[:, :, -1:, :]
 
-        out = scaled_dot_product_attention(
-            q, k, v, cache=cache[1], scale=self.scale, mask=mask
-        )
+        out = cache[1].attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(out)
 

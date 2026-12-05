@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import KVCache, KVCacheHandle, Mask, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.models.mimo_v2_flash.config import ModelArgs
@@ -102,11 +101,10 @@ class Attention(nn.Module):
         keys = self.rope(keys, offset=cache.offset)
         keys, values = cache.update_and_fetch(keys, values)
 
-        output = scaled_dot_product_attention(
+        output = cache.attention(
             queries,
             keys,
             values,
-            cache=cache,
             scale=self.scale,
             mask=mask,
             sinks=self.attention_sink_bias,

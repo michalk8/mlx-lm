@@ -20,7 +20,6 @@ __all__ = [
     "fused_sparse_attention",
     "min_context",
     "quantized_scaled_dot_product_attention",
-    "scaled_dot_product_attention",
     "sparse_attention",
 ]
 
@@ -86,19 +85,6 @@ def quantized_scaled_dot_product_attention(
         out = mx.reshape(out, (B, n_q_heads, L, -1))
 
     return out
-
-
-def scaled_dot_product_attention(
-    queries,
-    keys,
-    values,
-    cache,
-    scale: float,
-    mask: Optional[mx.array],
-    sinks: Optional[mx.array] = None,
-) -> mx.array:
-    # The cache's encoding decides how to attend over what it returned.
-    return cache.attention(queries, keys, values, scale=scale, mask=mask, sinks=sinks)
 
 
 def create_causal_mask(

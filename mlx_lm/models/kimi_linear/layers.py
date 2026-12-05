@@ -14,7 +14,7 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import MultiLinear, scaled_dot_product_attention
+from mlx_lm.layers.attention import MultiLinear
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
@@ -61,29 +61,11 @@ class ShortConv1d(nn.Module):
             padding=0,
         )
 
-    def __call__(
-        self,
-        x: mx.array,
-        state: Optional[mx.array],
-        mask: Optional[mx.array],
-        lengths: Optional[mx.array],
-    ) -> Tuple[mx.array, mx.array]:
-        if mask is not None:
-            x = mx.where(mask[..., None], x, 0)
-
-        if state is None:
-            state = mx.zeros(
-                (x.shape[0], self.kernel_size - 1, x.shape[-1]), dtype=x.dtype
-            )
+    def __call__(self, x: mx.array, state: mx.array) -> Tuple[mx.array, mx.array]:
         conv_input = mx.concatenate([state, x], axis=1)
         out = nn.silu(self.conv(conv_input))
         n_keep = self.kernel_size - 1
-        if lengths is not None:
-            ends = mx.clip(lengths, 0, x.shape[1])
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            new_state = mx.take_along_axis(conv_input, positions, axis=1)
-        else:
-            new_state = mx.contiguous(conv_input[:, -n_keep:, :])
+        new_state = mx.contiguous(conv_input[:, -n_keep:, :])
 
         return out, new_state
 
@@ -127,24 +109,14 @@ class KimiDeltaAttention(nn.Module):
         self.o_norm = nn.RMSNorm(self.head_dim, eps=args.rms_norm_eps)
         self.o_proj = nn.Linear(self.projection_dim, hidden, bias=False)
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         B, T, _ = x.shape
-        dtype = x.dtype
 
         q_state, k_state, v_state, ssm_state = cache
-        lengths = cache.lengths
 
-        if q_state is None:
-            s = mx.zeros((B, self.conv_kernel - 1, self.projection_dim), dtype=dtype)
-            q_state = s
-            k_state = s
-            v_state = s
-
-        q_conv, q_state = self.q_conv(self.q_proj(x), q_state, mask, lengths)
-        k_conv, k_state = self.k_conv(self.k_proj(x), k_state, mask, lengths)
-        v_conv, v_state = self.v_conv(self.v_proj(x), v_state, mask, lengths)
+        q_conv, q_state = self.q_conv(self.q_proj(x), q_state)
+        k_conv, k_state = self.k_conv(self.k_proj(x), k_state)
+        v_conv, v_state = self.v_conv(self.v_proj(x), v_state)
 
         cache[0] = q_state
         cache[1] = k_state
@@ -170,12 +142,10 @@ class KimiDeltaAttention(nn.Module):
             self.A_log.reshape(self.num_heads, 1),
             self.dt_bias.reshape(self.num_heads, self.head_dim),
             state=ssm_state,
-            mask=mask,
             use_kernel=not self.training,
         )
 
         cache[3] = ssm_state
-        cache.advance(T)
 
         gate = self.g_b_proj(self.g_a_proj(x)).reshape(
             B, T, self.num_heads, self.head_dim
@@ -265,8 +235,8 @@ class KimiMLAAttention(nn.Module):
             k = self.embed_q(kv_latent, transpose=False)
             v = self.unembed_out(kv_latent)
 
-        output = scaled_dot_product_attention(
-            q_nope, k, v, cache=cache, scale=self.scale, mask=pe_scores
+        output = mx.fast.scaled_dot_product_attention(
+            q_nope, k, v, scale=self.scale, mask=pe_scores
         )
 
         if L == 1:
@@ -404,8 +374,11 @@ class KimiDecoderLayer(nn.Module):
         mask: mx.array | None = None,
         cache: RawKVCacheHandle | StateCacheHandle,
     ) -> mx.array:
-        attn_cache = cache
-        y = self.self_attn(self.input_layernorm(x), mask=mask, cache=attn_cache)
+        # The delta attention takes no mask.
+        if self.is_linear:
+            y = self.self_attn(self.input_layernorm(x), cache=cache)
+        else:
+            y = self.self_attn(self.input_layernorm(x), mask=mask, cache=cache)
         h = x + y
         z = self.mlp(self.post_attention_layernorm(h))
         return h + z

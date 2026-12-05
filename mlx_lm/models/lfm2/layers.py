@@ -101,32 +101,14 @@ class ShortConv(nn.Module):
         self.in_proj = nn.Linear(args.hidden_size, 3 * args.hidden_size, bias=self.bias)
         self.out_proj = nn.Linear(args.hidden_size, args.hidden_size, bias=self.bias)
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         BCx = self.in_proj(x)
         B, C, x = mx.split(BCx, 3, axis=-1)
         Bx = B * x
-        if mask is not None:
-            Bx = mx.where(mask[..., None], Bx, 0)
 
-        if cache[0] is None:
-            state = mx.zeros(
-                (Bx.shape[0], self.L_cache - 1, self.args.hidden_size),
-                dtype=Bx.dtype,
-            )
-        else:
-            state = cache[0]
-        Bx = mx.concatenate([state, Bx], axis=1)
+        Bx = mx.concatenate([cache[0], Bx], axis=1)
         n_keep = self.L_cache - 1
-        t = x.shape[1]
-        if cache.lengths is not None:
-            ends = mx.clip(cache.lengths, 0, t)
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            cache[0] = mx.take_along_axis(Bx, positions, axis=1)
-        else:
-            cache[0] = Bx[:, -n_keep:, :]
-        cache.advance(t)
+        cache[0] = Bx[:, -n_keep:, :]
 
         conv_out = self.conv(Bx)
 
@@ -189,11 +171,7 @@ class Lfm2DecoderLayer(nn.Module):
         if self.is_attention_layer:
             r = self.self_attn(self.operator_norm(x), mask=mask, cache=cache)
         else:
-            r = self.conv(
-                self.operator_norm(x),
-                mask=mask,
-                cache=cache,
-            )
+            r = self.conv(self.operator_norm(x), cache=cache)
         h = x + r
         out = h + self.feed_forward(self.ffn_norm(h))
         return out

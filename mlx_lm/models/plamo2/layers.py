@@ -1,7 +1,5 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Any, Optional
-
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -21,7 +19,7 @@ from mlx_lm.layers.attention import (
     scaled_dot_product_attention,
 )
 from mlx_lm.layers.common import swiglu
-from mlx_lm.layers.recurrent import create_ssm_mask, ssm_update
+from mlx_lm.layers.recurrent import ssm_update
 from mlx_lm.models.plamo2.config import ModelArgs
 
 __all__ = [
@@ -90,13 +88,7 @@ class Mamba(nn.Module):
 
         self.out_proj = nn.Linear(self.intermediate_size, self.hidden_size, bias=False)
 
-    def __call__(
-        self,
-        hidden_states: mx.array,
-        *,
-        mask: mx.array | None = None,
-        cache: StateCacheHandle,
-    ) -> mx.array:
+    def __call__(self, hidden_states: mx.array, *, cache: StateCacheHandle) -> mx.array:
         bsize, length, _ = hidden_states.shape
 
         zx = self.in_proj(hidden_states)
@@ -112,7 +104,7 @@ class Mamba(nn.Module):
         )
 
         x = x.reshape(bsize, -1, self.num_heads * self.hidden_size_per_head)
-        x = self._conv(x, cache, mask)
+        x = self._conv(x, cache)
 
         BCdt = self.bcdt_proj(x)
         B, C, dt = mx.split(BCdt, [self.d_state, self.d_state * 2], axis=-1)
@@ -123,16 +115,7 @@ class Mamba(nn.Module):
 
         # (bsize, length, num_heads)
         dt = self.dt_proj(dt)
-        out = self._ssm(
-            x,
-            B,
-            C,
-            dt,
-            cache,
-            mask,
-        )
-        if cache:
-            cache.advance(out.shape[1])
+        out = self._ssm(x, B, C, dt, cache)
 
         out = swiglu(z.flatten(-2), out)
         return self.out_proj(out)
@@ -150,35 +133,10 @@ class Mamba(nn.Module):
             )
         )
 
-    def _conv(
-        self,
-        conv_input: mx.array,
-        cache: Optional[StateCacheHandle],
-        mask: Optional[mx.array],
-    ) -> mx.array:
-        if mask is not None:
-            conv_input = mx.where(mask[..., None], conv_input, 0)
-
-        if cache[0] is None:
-            conv_state = mx.zeros(
-                (
-                    conv_input.shape[0],
-                    self.conv_kernel_size - 1,
-                    self.intermediate_size,
-                ),
-                dtype=conv_input.dtype,
-            )
-        else:
-            conv_state = cache[0]
-        padded_input = mx.concatenate([conv_state, conv_input], axis=1)
+    def _conv(self, conv_input: mx.array, cache: StateCacheHandle) -> mx.array:
+        padded_input = mx.concatenate([cache[0], conv_input], axis=1)
         n_keep = self.conv_kernel_size - 1
-        if cache.lengths is not None:
-            t = padded_input.shape[1]
-            ends = mx.clip(cache.lengths, 0, t - n_keep)
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            cache[0] = mx.take_along_axis(padded_input, positions, axis=1)
-        else:
-            cache[0] = padded_input[:, -n_keep:, :]
+        cache[0] = padded_input[:, -n_keep:, :]
 
         conv_output = self.conv1d(padded_input)
         return nn.silu(conv_output)
@@ -189,19 +147,13 @@ class Mamba(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
-        cache: Optional[Any],
-        mask: Optional[mx.array],
+        cache: StateCacheHandle,
     ) -> mx.array:
         batch_size, seq_len, _ = x.shape
 
         x = x.reshape(batch_size, seq_len, self.num_heads, self.hidden_size_per_head)
         B = B.reshape(batch_size, seq_len, 1, self.d_state)
         C = C.reshape(batch_size, seq_len, 1, self.d_state)
-        if cache:
-            state = cache[1]
-            lengths = cache.lengths
-        else:
-            state, lengths = None, None
 
         y, state = ssm_update(
             x,
@@ -211,12 +163,9 @@ class Mamba(nn.Module):
             self.D,
             dt,
             self.dt_bias,
-            state,
-            mask=mask,
-            lengths=lengths,
+            cache[1],
         )
-        if cache:
-            cache[1] = state
+        cache[1] = state
         return y.reshape(batch_size, seq_len, self.intermediate_size)
 
 
@@ -361,11 +310,12 @@ class PlamoDecoderLayer(nn.Module):
         residual = hidden_states
         hidden_states = self.pre_mixer_norm(hidden_states)
 
-        hidden_states_sa = self.mixer(
-            hidden_states=hidden_states,
-            mask=mask,
-            cache=cache,
-        )
+        if self.is_mamba:
+            hidden_states_sa = self.mixer(hidden_states=hidden_states, cache=cache)
+        else:
+            hidden_states_sa = self.mixer(
+                hidden_states=hidden_states, mask=mask, cache=cache
+            )
 
         hidden_states_sa = self.post_mixer_norm(hidden_states_sa)
         hidden_states = residual + hidden_states_sa
@@ -394,24 +344,15 @@ class PlamoDecoder(nn.Module):
             PlamoDecoderLayer(config, is_mamba=is_mamba(config, i))
             for i in range(config.num_hidden_layers)
         ]
-        self.ssm_idx = 0 if config.mamba_enabled else None
         self.fa_idx = config.mamba_step // 2
 
     def __call__(self, x: mx.array, *, cache: ModelCacheHandle) -> mx.array:
 
         attn_mask = create_attention_mask(x, cache[self.fa_idx])
-        if self.ssm_idx is not None:
-            mamba_mask = create_ssm_mask(x, cache[self.ssm_idx])
-        else:
-            mamba_mask = None
 
         for (
             l,
             c,
         ) in zip(self.layers, cache):
-            x = l(
-                x,
-                mask=mamba_mask if l.is_mamba else attn_mask,
-                cache=c,
-            )
+            x = l(x, mask=attn_mask, cache=c)
         return x

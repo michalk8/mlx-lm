@@ -36,7 +36,6 @@ class AFMModel(nn.Module):
 
         mask = create_attention_mask(h, cache[0])
 
-        # Read before the layers write this step.
         offset = cache[-1].offset
 
         for layer, c in zip(self.layers, cache):

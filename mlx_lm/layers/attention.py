@@ -97,27 +97,14 @@ def scaled_dot_product_attention(
     mask: Optional[mx.array],
     sinks: Optional[mx.array] = None,
 ) -> mx.array:
-    # The handles of mlx_lm.cache know how their keys and values are stored.
-    if hasattr(cache, "attention"):
-        return cache.attention(
-            queries, keys, values, scale=scale, mask=mask, sinks=sinks
-        )
-    return mx.fast.scaled_dot_product_attention(
-        queries,
-        keys,
-        values,
-        scale=scale,
-        mask=mask,
-        sinks=sinks,
-    )
+    # The cache's encoding decides how to attend over what it returned.
+    return cache.attention(queries, keys, values, scale=scale, mask=mask, sinks=sinks)
 
 
 def create_causal_mask(
     N: int,
     offset: int = 0,
     window_size: Optional[int] = None,
-    right_padding: Optional[mx.array] = None,
-    left_padding: Optional[mx.array] = None,
 ):
     rinds = mx.arange(offset + N)
     linds = mx.arange(offset, offset + N) if offset else rinds
@@ -126,10 +113,6 @@ def create_causal_mask(
     mask = linds >= rinds
     if window_size is not None:
         mask = mask & (linds < rinds + window_size)
-    if right_padding is not None:
-        mask = mask & (rinds < mx.expand_dims((offset + N) - right_padding, (1, 2, 3)))
-    if left_padding is not None:
-        mask = mask & (mx.expand_dims(left_padding, (1, 2, 3)) <= rinds)
     return mask
 
 
@@ -137,7 +120,7 @@ def create_attention_mask(
     h, cache=None, window_size: Optional[int] = None, return_array: bool = False
 ):
     N = h.shape[1]
-    if cache and hasattr(cache, "make_mask"):
+    if cache is not None:
         return cache.make_mask(N, return_array=return_array, window_size=window_size)
     if N == 1:
         return None

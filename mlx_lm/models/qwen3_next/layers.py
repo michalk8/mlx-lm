@@ -100,36 +100,19 @@ class Qwen3NextGatedDeltaNet(nn.Module):
 
         self.out_proj = nn.Linear(self.value_dim, self.hidden_size, bias=False)
 
-    def __call__(
-        self, inputs: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, inputs: mx.array, *, cache: StateCacheHandle) -> mx.array:
         B, S, _ = inputs.shape
         q, k, v, z, b, a = self.fix_query_key_value_ordering(
             self.in_proj_qkvz(inputs), self.in_proj_ba(inputs)
         )
 
-        if cache[0] is not None:
-            conv_state = cache[0]
-        else:
-            conv_state = mx.zeros(
-                (B, self.conv_kernel_size - 1, self.conv_dim),
-                dtype=inputs.dtype,
-            )
-
         mixed_qkv = mx.concatenate(
             [q.reshape(B, S, -1), k.reshape(B, S, -1), v.reshape(B, S, -1)], axis=-1
         )
-        if mask is not None:
-            mixed_qkv = mx.where(mask[..., None], mixed_qkv, 0)
-        conv_input = mx.concatenate([conv_state, mixed_qkv], axis=1)
+        conv_input = mx.concatenate([cache[0], mixed_qkv], axis=1)
 
         n_keep = self.conv_kernel_size - 1
-        if cache.lengths is not None:
-            ends = mx.clip(cache.lengths, 0, S)
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            cache[0] = mx.take_along_axis(conv_input, positions, axis=1)
-        else:
-            cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
+        cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
 
         conv_out = nn.silu(self.conv1d(conv_input))
 
@@ -142,7 +125,6 @@ class Qwen3NextGatedDeltaNet(nn.Module):
             )
         ]
 
-        state = cache[1] if cache else None
         q, k = normalize_qk(q, k, inv_scale=self.head_k_dim**-0.5, eps=1e-6)
 
         out, state = gated_delta_update(
@@ -153,13 +135,11 @@ class Qwen3NextGatedDeltaNet(nn.Module):
             b,
             self.A_log,
             self.dt_bias,
-            state,
-            mask,
+            cache[1],
             use_kernel=not self.training,
         )
 
         cache[1] = state
-        cache.advance(S)
 
         out = self.norm(out, z)
         return self.out_proj(out.reshape(B, S, -1))
@@ -338,7 +318,7 @@ class Qwen3NextDecoderLayer(nn.Module):
         cache: KVCacheHandle | StateCacheHandle,
     ) -> mx.array:
         if self.is_linear:
-            r = self.linear_attn(self.input_layernorm(x), mask=mask, cache=cache)
+            r = self.linear_attn(self.input_layernorm(x), cache=cache)
         else:
             r = self.self_attn(self.input_layernorm(x), mask=mask, cache=cache)
         h = x + r

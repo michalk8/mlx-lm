@@ -7,7 +7,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.qwen4_exp import checkpoint
 from mlx_lm.models.qwen4_exp.config import ModelArgs, TextArgs
@@ -30,7 +29,6 @@ class Qwen4ExpModel(nn.Module):
         # No final norm: the mixer normalizes the streams before it merges them.
         self.hyper_connection_mixer = GatedResidual(args, use_combine=False)
         self.first_attention = args.layer_types.index("full_attention")
-        self.first_linear = args.layer_types.index("linear_attention")
 
     def __call__(
         self,
@@ -41,15 +39,13 @@ class Qwen4ExpModel(nn.Module):
     ) -> mx.array:
         h = self.embed_tokens(inputs) if input_embeddings is None else input_embeddings
 
-        # Each kind of layer shares the mask of its first layer.
+        # The attention layers share the mask of the first one.
         attn_cache = cache[self.first_attention]
         mask = create_attention_mask(h, cache=attn_cache[0])
-        # The deltanet and PLE must skip the padding.
-        conv_mask = create_ssm_mask(h, cache=cache[self.first_linear])
 
         h = mx.tile(h, (1, 1, self.hc))
         for layer, c in zip(self.layers, cache, strict=True):
-            h = layer(h, mask=mask, conv_mask=conv_mask, cache=c, ids=inputs)
+            h = layer(h, mask=mask, cache=c, ids=inputs)
         return self.hyper_connection_mixer(h)
 
 

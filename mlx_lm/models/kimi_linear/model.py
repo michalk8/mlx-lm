@@ -7,7 +7,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.kimi_linear import checkpoint
 from mlx_lm.models.kimi_linear.config import ModelArgs
@@ -26,7 +25,6 @@ class KimiLinearModel(nn.Module):
         self.layers = [KimiDecoderLayer(args, i) for i in range(args.num_hidden_layers)]
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
         kda_layers = args.linear_attn_config["kda_layers"]
-        self.ssm_idx = kda_layers[0] - 1
         for i in range(len(self.layers)):
             if (i + 1) not in kda_layers:
                 self.attn_idx = i
@@ -35,12 +33,10 @@ class KimiLinearModel(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
-        ssm_mask = create_ssm_mask(h, cache[self.ssm_idx])
         attn_mask = create_attention_mask(h, cache[self.attn_idx], return_array=True)
 
         for layer, layer_cache in zip(self.layers, cache):
-            mask = ssm_mask if layer.is_linear else attn_mask
-            h = layer(h, mask=mask, cache=layer_cache)
+            h = layer(h, mask=attn_mask, cache=layer_cache)
 
         return self.norm(h)
 

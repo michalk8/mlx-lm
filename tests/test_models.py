@@ -25,30 +25,6 @@ from mlx_lm.models import model_package
 
 
 class TestModels(unittest.TestCase):
-    def test_causal_mask_padding(self):
-        right_padding = mx.array([2, 1, 0])
-        mask = create_causal_mask(3, right_padding=right_padding)
-
-        causal_mask = create_causal_mask(3)
-        self.assertTrue(
-            mx.array_equal(mask[0, 0], causal_mask & mx.array([True, False, False]))
-        )
-        self.assertTrue(
-            mx.array_equal(mask[1, 0], causal_mask & mx.array([True, True, False]))
-        )
-        self.assertTrue(mx.array_equal(mask[2, 0], causal_mask))
-
-        left_padding = mx.array([2, 1, 0])
-        mask = create_causal_mask(3, left_padding=left_padding)
-
-        self.assertTrue(
-            mx.array_equal(mask[0, 0], causal_mask & mx.array([False, False, True]))
-        )
-        self.assertTrue(
-            mx.array_equal(mask[1, 0], causal_mask & mx.array([False, True, True]))
-        )
-        self.assertTrue(mx.array_equal(mask[2, 0], causal_mask))
-
     def test_mask_with_window(self):
         mask = create_causal_mask(5, 0, window_size=3)
         expected_sums = mx.array([1, 2, 3, 3, 3])

@@ -13,7 +13,6 @@ __all__ = [
     "compute_dt",
     "compute_g",
     "compute_lower_bound_g",
-    "create_ssm_mask",
     "gated_delta_ops",
     "gated_delta_update",
     "normalize_qk",
@@ -359,9 +358,3 @@ def ssm_update(
             compute_dt(dt, dt_bias, time_step_limit),
             state,
         )
-
-
-def create_ssm_mask(h, cache=None):
-    if cache and hasattr(cache, "make_mask"):
-        return cache.make_mask(h.shape[1])
-    return None

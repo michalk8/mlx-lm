@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.falcon_h1 import checkpoint
 from mlx_lm.models.falcon_h1.config import ModelArgs
@@ -57,16 +56,10 @@ class FalconH1Model(nn.Module):
 
         h = self.embed_tokens(inputs)
 
-        mamba_mask = create_ssm_mask(h, cache[0][0])
         attn_mask = create_attention_mask(h, cache[0][1])
 
         for layer, c in zip(self.layers, cache):
-            h = layer(
-                h,
-                cache=c,
-                attn_mask=attn_mask,
-                mamba_mask=mamba_mask,
-            )
+            h = layer(h, cache=c, attn_mask=attn_mask)
 
         return self.final_layernorm(h)
 

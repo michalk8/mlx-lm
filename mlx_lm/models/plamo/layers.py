@@ -5,7 +5,6 @@ import mlx.nn as nn
 import numpy as np
 
 from mlx_lm.cache import Mask, RawKVCache, RawKVCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.common import swiglu
 from mlx_lm.models.plamo.config import ModelArgs
 
@@ -82,13 +81,8 @@ class Attention(nn.Module):
         keys = mx.tile(keys, [1, self.config.n_shared_head, 1, 1])
         values = mx.tile(values, [1, self.config.n_shared_head, 1, 1])
 
-        output = scaled_dot_product_attention(
-            queries,
-            keys,
-            values,
-            cache=cache,
-            scale=self.scale,
-            mask=attention_mask,
+        output = mx.fast.scaled_dot_product_attention(
+            queries, keys, values, scale=self.scale, mask=attention_mask
         )
         output = output.transpose(0, 2, 1, 3).reshape(bsz, q_len, -1)
         return self.o_proj(output)

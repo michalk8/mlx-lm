@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import Mask, RawKVCache, RawKVCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import scaled_dot_product_attention
 from mlx_lm.layers.rope import initialize_rope
 from mlx_lm.models.phi.config import ModelArgs
 
@@ -81,13 +80,8 @@ class PhiAttention(nn.Module):
         keys, values = cache.update_and_fetch(keys, values)
 
         scale = math.sqrt(1 / queries.shape[-1])
-        output = scaled_dot_product_attention(
-            queries.astype(mx.float32),
-            keys,
-            values,
-            cache=cache,
-            scale=scale,
-            mask=mask,
+        output = mx.fast.scaled_dot_product_attention(
+            queries.astype(mx.float32), keys, values, scale=scale, mask=mask
         ).astype(values.dtype)
 
         output = output.moveaxis(2, 1).reshape(B, L, -1)

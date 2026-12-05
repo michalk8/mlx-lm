@@ -8,7 +8,7 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import sum_gradients
 
 from mlx_lm.cache import RawKVCache, RawKVCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import MultiLinear, scaled_dot_product_attention
+from mlx_lm.layers.attention import MultiLinear
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.rope import initialize_rope
@@ -152,8 +152,8 @@ class DeepseekV3Attention(nn.Module):
             k = self.embed_q(kv_latent, transpose=False)
             v = self.unembed_out(kv_latent)
 
-        output = scaled_dot_product_attention(
-            q_nope, k, v, cache=cache, scale=self.scale, mask=pe_scores
+        output = mx.fast.scaled_dot_product_attention(
+            q_nope, k, v, scale=self.scale, mask=pe_scores
         )
         if L == 1:
             output = self.unembed_out(output)

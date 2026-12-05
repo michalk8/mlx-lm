@@ -129,7 +129,6 @@ class Attention(nn.Module):
         q = self.rope(q, offset=offset)
         k = self.rope(k, offset=offset)
 
-        # Select before the cache advances: it moves its offset array in place.
         if self.is_sparse_attn:
             index_cache = cache[1]
             mask = self._block_mask(x, mask, offset, index_cache)
@@ -175,12 +174,7 @@ class Attention(nn.Module):
         q = self.index_q_norm(q).transpose(0, 2, 1, 3)
         q = self.index_rope(q, offset=offset)
 
-        # Blocks are cut over cache slots, so place queries by slot, not content:
-        # each sequence's position, after the left padding of a legacy batch.
         qpos = mx.array(offset).reshape(-1, 1) + mx.arange(L)
-        left_padding = getattr(cache, "left_padding", None)
-        if left_padding is not None:
-            qpos = qpos + left_padding[:, None]
         causal = (mx.arange(S) <= qpos[..., None])[:, None]
         scores = cache.scores(q.astype(mx.float32), keys)
         # A future key must not win a block, so mask before pooling.

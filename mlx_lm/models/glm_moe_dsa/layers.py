@@ -12,7 +12,6 @@ from mlx_lm.cache import (
 from mlx_lm.layers.attention import (
     blocked_topk,
     min_context,
-    scaled_dot_product_attention,
     sparse_attention,
 )
 from mlx_lm.models.deepseek_v32.layers import (
@@ -138,8 +137,8 @@ class GlmMoeDsaAttention(DeepseekV32Attention):
             k = self.embed_q(kv_latent, transpose=False)
             v = self.unembed_out(kv_latent)
 
-        output = scaled_dot_product_attention(
-            q_nope, k, v, cache=cache[0], scale=self.scale, mask=pe_scores
+        output = mx.fast.scaled_dot_product_attention(
+            q_nope, k, v, scale=self.scale, mask=pe_scores
         )
         if L == 1:
             output = self.unembed_out(output)

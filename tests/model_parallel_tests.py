@@ -443,11 +443,9 @@ class TestModelParallel(unittest.TestCase):
         model = qwen3_next.Model(args)
         model.model.pipeline(Group(1, size))
         self.assertIsNone(model.model.fa_idx)
-        self.assertEqual(model.model.ssm_idx, 0)
         model = qwen3_next.Model(args)
         model.model.pipeline(Group(0, size))
         self.assertEqual(model.model.fa_idx, 0)
-        self.assertEqual(model.model.ssm_idx, 1)
 
         args = qwen3_next.ModelArgs.from_dict(
             {**qwen3_next_config, "full_attention_interval": 1}
@@ -455,7 +453,6 @@ class TestModelParallel(unittest.TestCase):
         for rank in range(size):
             model = qwen3_next.Model(args)
             model.model.pipeline(Group(rank, size))
-            self.assertIsNone(model.model.ssm_idx)
             self.assertEqual(model.model.fa_idx, 0)
 
 

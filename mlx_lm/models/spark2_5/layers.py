@@ -87,7 +87,7 @@ class Attention(nn.Module):
         values = mx.contiguous(values)
 
         # The cache offset is the absolute token position, so RoPE stays
-        # correct even after a rotating cache wraps its bounded storage.
+        # correct even after a windowed cache wraps its bounded storage.
         offset = cache.offset
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)

@@ -8,7 +8,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gear import checkpoint
 from mlx_lm.models.gear.config import ModelArgs
@@ -38,7 +37,6 @@ class GearModel(nn.Module):
 
         self.fa_idx = self._first_layer_idx("full_attention")
         self.swa_idx = self._first_layer_idx("sliding_attention")
-        self.conv_idx = self._first_layer_idx("conv_mixer")
 
     def __call__(
         self,
@@ -64,11 +62,6 @@ class GearModel(nn.Module):
             if self.swa_idx is not None
             else None
         )
-        conv_mask = (
-            create_ssm_mask(h, cache[self.conv_idx])
-            if self.conv_idx is not None
-            else None
-        )
 
         for layer, c in zip(self.layers, cache):
             if layer.attention_type == "full_attention":
@@ -76,7 +69,7 @@ class GearModel(nn.Module):
             elif layer.attention_type == "sliding_attention":
                 mask = sliding_mask
             else:
-                mask = conv_mask
+                mask = None
             h = layer(h, mask=mask, cache=c)
 
         return self.norm(h)

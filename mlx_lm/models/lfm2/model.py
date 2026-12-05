@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.lfm2 import checkpoint
 from mlx_lm.models.lfm2.config import ModelArgs
@@ -31,12 +30,6 @@ class Lfm2Model(nn.Module):
         self.embedding_norm = nn.RMSNorm(args.hidden_size, eps=args.norm_eps)
 
         self.fa_idx = args.full_attn_idxs[0]
-        self.conv_idx = 0
-        for i in range(args.num_hidden_layers):
-            if i in args.full_attn_idxs:
-                self.conv_idx += 1
-            else:
-                break
 
     def __call__(
         self,
@@ -51,11 +44,9 @@ class Lfm2Model(nn.Module):
             h = self.embed_tokens(inputs)
 
         attn_mask = create_attention_mask(h, cache[self.fa_idx])
-        conv_mask = create_ssm_mask(h, cache[self.conv_idx])
 
         for layer, c in zip(self.layers, cache):
-            mask = attn_mask if layer.is_attention_layer else conv_mask
-            h = layer(h, mask=mask, cache=c)
+            h = layer(h, mask=attn_mask, cache=c)
 
         return self.embedding_norm(h)
 

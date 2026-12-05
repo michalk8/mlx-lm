@@ -1,11 +1,9 @@
 # Copyright © 2023 Apple Inc.
 
-from typing import Any
-
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm.cache import KVCacheHandle, ModelCacheHandle
+from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.llama4 import checkpoint
@@ -44,36 +42,20 @@ class Llama4TextModel(nn.Module):
 
         return self.norm(h)
 
-    def _chunk_mask(self, h: mx.array, cache: list[Any]) -> mx.array:
+    def _chunk_mask(self, h: mx.array, cache: ModelCacheHandle) -> mx.array:
         """The chunked layers' mask: a query sees the keys of its own chunk."""
         chunk_size = self.attention_chunk_size
         num_queries = h.shape[1]
 
         first = cache[0]
-        if isinstance(first, KVCacheHandle):
-            query_positions, key_positions = first.qk_positions()
-            query_chunks = (query_positions // chunk_size)[:, :, None]
-            key_chunks = (key_positions // chunk_size)[:, None, :]
-            same_chunk = (key_chunks == query_chunks)[:, None]
-            mask = first.make_mask(
-                num_queries, return_array=True, window_size=chunk_size
-            )
-            if mask is None:
-                return same_chunk
-            return mask & same_chunk
-
-        # The legacy caches.
-        for idx, c in enumerate(cache):
-            if (idx + 1) % 4 != 0:
-                c.maybe_trim_front()
-        start = first.start_position
-        offset = first.offset
-        end = offset + num_queries
-        linds = mx.arange(start, end)
-        rinds = mx.arange(offset, end)[:, None]
-        block_pos = mx.abs((linds // chunk_size) - (rinds // chunk_size))
-        token_pos = linds <= rinds
-        return (block_pos == 0) & token_pos
+        query_positions, key_positions = first.qk_positions()
+        query_chunks = (query_positions // chunk_size)[:, :, None]
+        key_chunks = (key_positions // chunk_size)[:, None, :]
+        same_chunk = (key_chunks == query_chunks)[:, None]
+        mask = first.make_mask(num_queries, return_array=True, window_size=chunk_size)
+        if mask is None:
+            return same_chunk
+        return mask & same_chunk
 
 
 class Llama4Model(nn.Module):

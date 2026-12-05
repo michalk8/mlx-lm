@@ -15,7 +15,7 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import MultiLinear, scaled_dot_product_attention
+from mlx_lm.layers.attention import MultiLinear
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.rope import apply_yarn_mscale, initialize_rope
@@ -146,8 +146,8 @@ class MultiLatentAttention(nn.Module):
             k = self.embed_q(kv_latent, transpose=False)
             v = self.unembed_out(kv_latent)
 
-        output = scaled_dot_product_attention(
-            q_nope, k, v, cache=cache, scale=self.scale, mask=pe_scores
+        output = mx.fast.scaled_dot_product_attention(
+            q_nope, k, v, scale=self.scale, mask=pe_scores
         )
         if L == 1:
             output = self.unembed_out(output)
@@ -336,7 +336,6 @@ class LinearAttention(nn.Module):
         self,
         x: mx.array,
         *,
-        mask: mx.array | None = None,
         cache: StateCacheHandle,
         offset: int | mx.array = 0,
     ) -> mx.array:
@@ -375,11 +374,7 @@ class LinearAttention(nn.Module):
             g=self._slope,
             scale=self.scale,
             h=cache[0],
-            mask=mask,
         )
-        if hasattr(cache, "advance"):
-            # Keeps ``lengths`` aligned with the next chunk of a padded prompt.
-            cache.advance(L)
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         output = self.g_norm(output) * mx.sigmoid(self.g_proj(x))
         return self.dense(output)
@@ -531,9 +526,7 @@ class DecoderLayer(nn.Module):
         if self.is_global:
             r = self.attention(self.input_layernorm(x), mask=mask, cache=cache)
         else:
-            r = self.attention(
-                self.input_layernorm(x), mask=mask, cache=cache, offset=offset
-            )
+            r = self.attention(self.input_layernorm(x), cache=cache, offset=offset)
         h = x + r
         r = self.mlp(self.post_attention_layernorm(h))
         return h + r

@@ -16,7 +16,7 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import MultiLinear, scaled_dot_product_attention
+from mlx_lm.layers.attention import MultiLinear
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
 from mlx_lm.models.kimi_k3.config import TextArgs
@@ -118,42 +118,21 @@ class KimiK3DeltaAttention(nn.Module):
         self.o_proj = nn.Linear(self.projection_dim, hidden, bias=False)
         self._step = None
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         B, T, _ = x.shape
-        dtype = x.dtype
         P = self.projection_dim
 
         conv_state, ssm_state = cache
-        lengths = cache.lengths
 
-        if (
-            T == 1
-            and not self.training
-            and mask is None
-            and lengths is None
-            and mx.metal.is_available()
-        ):
-            if conv_state is None:
-                conv_state = mx.zeros((B, self.conv_kernel - 1, 3 * P), dtype=dtype)
-            if ssm_state is None:
-                ssm_state = mx.zeros(
-                    (B, self.num_heads, self.head_dim, self.head_dim),
-                    dtype=mx.float32,
-                )
+        if T == 1 and not self.training and mx.metal.is_available():
             if self._step is None:
                 self._step = mx.compile(self._decode_core)
             y, conv_state, ssm_state = self._step(x, conv_state, ssm_state)
             cache[0] = conv_state
             cache[1] = ssm_state
-            cache.advance(1)
             return y
 
-        if conv_state is None:
-            conv_state = mx.zeros((B, self.conv_kernel - 1, 3 * P), dtype=dtype)
-
-        qkv, conv_state = self.qkv_conv(self.qkv_proj(x), conv_state, mask, lengths)
+        qkv, conv_state = self.qkv_conv(self.qkv_proj(x), conv_state)
 
         cache[0] = conv_state
 
@@ -177,13 +156,11 @@ class KimiK3DeltaAttention(nn.Module):
             self.A_log.reshape(self.num_heads, 1),
             self.dt_bias.reshape(self.num_heads, self.head_dim),
             state=ssm_state,
-            mask=mask,
             use_kernel=not self.training,
             lower_bound=self.lower_bound,
         )
 
         cache[1] = ssm_state
-        cache.advance(T)
 
         if self.use_full_rank_gate:
             gate = self.g_proj(x)
@@ -213,7 +190,7 @@ class KimiK3DeltaAttention(nn.Module):
     def _decode_core(self, x, conv_state, ssm_state):
         B = x.shape[0]
         P = self.projection_dim
-        qkv, conv_state = self.qkv_conv(self.qkv_proj(x), conv_state, None, None)
+        qkv, conv_state = self.qkv_conv(self.qkv_proj(x), conv_state)
 
         q = qkv[..., :P].reshape(B, 1, self.num_heads, self.head_dim)
         k = qkv[..., P : 2 * P].reshape(B, 1, self.num_heads, self.head_dim)
@@ -235,7 +212,6 @@ class KimiK3DeltaAttention(nn.Module):
             self.A_log.reshape(self.num_heads, 1),
             self.dt_bias.reshape(self.num_heads, self.head_dim),
             state=ssm_state,
-            mask=None,
             use_kernel=True,
             lower_bound=self.lower_bound,
         )
@@ -330,8 +306,8 @@ class KimiK3MLAAttention(nn.Module):
             k = self.embed_q(kv_latent, transpose=False)
             v = self.unembed_out(kv_latent)
 
-        output = scaled_dot_product_attention(
-            q_nope, k, v, cache=cache, scale=self.scale, mask=pe_scores
+        output = mx.fast.scaled_dot_product_attention(
+            q_nope, k, v, scale=self.scale, mask=pe_scores
         )
 
         if L == 1:
@@ -544,7 +520,7 @@ class KimiK3DecoderLayer(nn.Module):
         blocks: ResidualBlocks | None = None,
     ) -> Tuple[mx.array, Optional[ResidualBlocks]]:
         if not self.use_attn_res:
-            h = x + self.self_attn(self.input_layernorm(x), mask=mask, cache=cache)
+            h = x + self._attend(self.input_layernorm(x), mask, cache)
             return h + self.mlp(self.post_attention_layernorm(h)), blocks
 
         if self.training or self._attn_res_w_eff is None:
@@ -563,7 +539,7 @@ class KimiK3DecoderLayer(nn.Module):
             blocks.append(partial_sum)
             partial_sum = None
 
-        y = self.self_attn(self.input_layernorm(h), mask=mask, cache=cache)
+        y = self._attend(self.input_layernorm(h), mask, cache)
         partial_sum = y if partial_sum is None else partial_sum + y
 
         h = attn_res_mix(
@@ -576,3 +552,14 @@ class KimiK3DecoderLayer(nn.Module):
         self, *, dtype: mx.Dtype, token_storage: TokenStorageFactory
     ) -> LayerEntry:
         return self.self_attn.layer_cache(dtype=dtype, token_storage=token_storage)
+
+    def _attend(
+        self,
+        x: mx.array,
+        mask: mx.array | None,
+        cache: RawKVCacheHandle | StateCacheHandle,
+    ) -> mx.array:
+        # The delta attention takes no mask.
+        if self.is_linear:
+            return self.self_attn(x, cache=cache)
+        return self.self_attn(x, mask=mask, cache=cache)

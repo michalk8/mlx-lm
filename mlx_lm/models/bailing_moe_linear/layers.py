@@ -236,7 +236,6 @@ class LinearAttention(nn.Module):
         self,
         x: mx.array,
         *,
-        mask: mx.array | None = None,
         cache: StateCacheHandle,
         offset: int | mx.array = 0,
     ) -> mx.array:
@@ -449,9 +448,7 @@ class DecoderLayer(nn.Module):
         if self.is_global:
             r = self.attention(self.input_layernorm(x), mask=mask, cache=cache)
         else:
-            r = self.attention(
-                self.input_layernorm(x), mask=mask, cache=cache, offset=offset
-            )
+            r = self.attention(self.input_layernorm(x), cache=cache, offset=offset)
         h = x + r
         r = self.mlp(self.post_attention_layernorm(h))
         return h + r

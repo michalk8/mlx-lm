@@ -8,7 +8,6 @@ from mlx.nn.layers.distributed import shard_inplace, shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.kimi_k3 import checkpoint
 from mlx_lm.models.kimi_k3.config import ModelArgs, TextArgs
@@ -49,17 +48,12 @@ class KimiK3TextModel(nn.Module):
         self.end_idx = len(self.layers)
         self.num_layers = len(self.layers)
         self.in_blocks = 0
-        self._set_cache_indices()
+        self._set_attn_idx()
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
         boundary_dtype = h.dtype
 
-        ssm_mask = (
-            create_ssm_mask(h, cache[self.ssm_idx])
-            if self.ssm_idx is not None
-            else None
-        )
         if self.attn_idx is not None:
             attn_mask = create_attention_mask(
                 h, cache[self.attn_idx], return_array=True
@@ -89,8 +83,7 @@ class KimiK3TextModel(nn.Module):
 
         for i in range(self.num_layers):
             layer = self.layers[self.start_idx + i]
-            mask = ssm_mask if layer.is_linear else attn_mask
-            h, blocks = layer(h, mask=mask, cache=cache[i], blocks=blocks)
+            h, blocks = layer(h, mask=attn_mask, cache=cache[i], blocks=blocks)
 
         if pipeline_rank != 0:
             dst = pipeline_rank - 1
@@ -119,16 +112,11 @@ class KimiK3TextModel(nn.Module):
 
         return self.norm(h)
 
-    def _set_cache_indices(self):
-        self.ssm_idx = None
+    def _set_attn_idx(self):
         self.attn_idx = None
         for i, layer in enumerate(self.layers[self.start_idx : self.end_idx]):
-            if layer.is_linear:
-                if self.ssm_idx is None:
-                    self.ssm_idx = i
-            elif self.attn_idx is None:
+            if not layer.is_linear:
                 self.attn_idx = i
-            if self.ssm_idx is not None and self.attn_idx is not None:
                 break
 
     def pipeline(self, group):
@@ -144,7 +132,7 @@ class KimiK3TextModel(nn.Module):
         if self.use_attn_res:
             block_size = self.args.attn_res_block_size
             self.in_blocks = (self.start_idx + block_size - 1) // block_size
-        self._set_cache_indices()
+        self._set_attn_idx()
 
 
 class KimiK3Model(nn.Module):

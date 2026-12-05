@@ -71,17 +71,12 @@ class FusedGLU(nn.Module):
         return self.down_proj(swiglu(gate, up))
 
 
-def get_llama_4_attn_scale(size, offset, beta: float, max_position_embeddings: int):
-    if isinstance(offset, mx.array) and offset.ndim > 0:
-        offset = offset[:, None]
-
-    scaling = 1 + beta * mx.log(
-        1 + mx.floor((mx.arange(size) + offset) / max_position_embeddings)
-    )
-    if scaling.ndim == 2:
-        return scaling[:, None, :, None]
-    else:
-        return scaling[:, None]
+def get_llama_4_attn_scale(
+    size: int, offset: mx.array, beta: float, max_position_embeddings: int
+) -> mx.array:
+    positions = offset[:, None] + mx.arange(size)
+    scaling = 1 + beta * mx.log(1 + mx.floor(positions / max_position_embeddings))
+    return scaling[:, None, :, None]
 
 
 class Attention(nn.Module):
@@ -139,7 +134,6 @@ class Attention(nn.Module):
         keys = keys.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
         values = values.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
 
-        offset = 0
         offset = cache.offset
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)

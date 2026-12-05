@@ -6,7 +6,6 @@ import mlx.nn as nn
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.distributed import PipelineMixin
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.bailing_hybrid import checkpoint
 from mlx_lm.models.bailing_hybrid.config import ModelArgs
 from mlx_lm.models.bailing_hybrid.layers import DecoderLayer
@@ -27,35 +26,28 @@ class LanguageModel(PipelineMixin, nn.Module):
         ]
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
         self.layer_group_size = args.layer_group_size
-        self._set_mask_indices()
+        self._set_attn_idx()
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.word_embeddings(inputs)
 
         attn_cache = cache[self._attn_idx] if self._attn_idx is not None else None
         attn_mask = create_attention_mask(h, attn_cache, return_array=True)
-        gla_mask = (
-            create_ssm_mask(h, cache[self._gla_idx])
-            if self._gla_idx is not None
-            else None
-        )
         offset = attn_cache.offset if attn_cache is not None else 0
 
         h = self.pipeline_receive(h)
 
         for layer, c in zip(self.pipeline_layers, cache):
-            mask = attn_mask if layer.is_global else gla_mask
-            h = layer(h, mask=mask, cache=c, offset=offset)
+            h = layer(h, mask=attn_mask, cache=c, offset=offset)
 
         h = self.pipeline_send(h, cache=cache[-1])
 
         return self.norm(h)
 
-    def _set_mask_indices(self):
-        # One layer of each kind, to size the two masks and read the offset.
+    def _set_attn_idx(self):
+        # The first MLA layer, to size the mask and read the offset.
         layers = self.pipeline_layers
         self._attn_idx = next((i for i, l in enumerate(layers) if l.is_global), None)
-        self._gla_idx = next((i for i, l in enumerate(layers) if not l.is_global), None)
 
     def pipeline(self, group, split=None):
         if split is None:
@@ -69,7 +61,7 @@ class LanguageModel(PipelineMixin, nn.Module):
             ]
             split[0] += tail
         super().pipeline(group, split=split)
-        self._set_mask_indices()
+        self._set_attn_idx()
         if self._attn_idx is None:
             raise ValueError(f"split {split} leaves a rank without an MLA layer")
 

@@ -5,7 +5,6 @@ from mlx import nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.bailing_moe_v3 import checkpoint
 from mlx_lm.models.bailing_moe_v3.config import ModelArgs
 from mlx_lm.models.bailing_moe_v3.layers import BailingDecoderLayer
@@ -26,9 +25,6 @@ class BailingModel(nn.Module):
             for layer_index in range(args.num_hidden_layers)
         ]
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
-        self.linear_index = next(
-            (index for index, layer in enumerate(self.layers) if layer.is_linear), None
-        )
         self.attention_index = next(
             (index for index, layer in enumerate(self.layers) if not layer.is_linear),
             None,
@@ -43,14 +39,8 @@ class BailingModel(nn.Module):
             if self.attention_index is not None
             else None
         )
-        linear_mask = (
-            create_ssm_mask(hidden, cache[self.linear_index])
-            if self.linear_index is not None
-            else None
-        )
         for layer, layer_cache in zip(self.layers, cache):
-            mask = linear_mask if layer.is_linear else attention_mask
-            hidden = layer(hidden, mask=mask, cache=layer_cache)
+            hidden = layer(hidden, mask=attention_mask, cache=layer_cache)
         return self.norm(hidden)
 
 

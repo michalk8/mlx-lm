@@ -5,7 +5,7 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import sum_gradients
 
 from mlx_lm.cache import Mask, RawKVCache, RawKVCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import MultiLinear, scaled_dot_product_attention
+from mlx_lm.layers.attention import MultiLinear
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.rope import apply_yarn_mscale, initialize_rope
 from mlx_lm.models.deepseek_v3.layers import DeepseekV3MLP
@@ -121,11 +121,10 @@ class Mistral4Attention(nn.Module):
                     pe_scores,
                     mx.array(mx.finfo(pe_scores.dtype).min, pe_scores.dtype),
                 )
-            output = scaled_dot_product_attention(
+            output = mx.fast.scaled_dot_product_attention(
                 self.embed_q(q_nope),
                 kv_latent,
                 kv_latent,
-                cache=cache,
                 scale=self.scale,
                 mask=pe_scores,
             )
@@ -136,11 +135,10 @@ class Mistral4Attention(nn.Module):
             k_rope = mx.broadcast_to(
                 k_rope, [B, self.num_heads, k_rope.shape[2], self.qk_rope_head_dim]
             )
-            output = scaled_dot_product_attention(
+            output = mx.fast.scaled_dot_product_attention(
                 mx.concatenate([q_nope, q_rope], axis=-1),
                 mx.concatenate([k_nope, k_rope], axis=-1),
                 v,
-                cache=cache,
                 scale=self.scale,
                 mask=mask,
             )

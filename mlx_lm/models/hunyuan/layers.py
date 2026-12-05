@@ -107,7 +107,7 @@ class Attention(nn.Module):
         keys = keys.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
         values = values.reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
 
-        offset = cache.offset if cache else 0
+        offset = cache.offset
         queries = self.rope(queries, offset=offset)
         keys = self.rope(keys, offset=offset)
         if self.use_qk_norm:

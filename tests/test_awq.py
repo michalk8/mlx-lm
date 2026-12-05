@@ -59,7 +59,7 @@ class TestAWQ(unittest.TestCase):
         model = ministral3.Model(ministral3.ModelArgs.from_dict(ministral3_config()))
         attn = model.model.layers[0].self_attn
         x = mx.random.normal((1, 5, 64))
-        expected = ministral3.layers.get_llama_4_attn_scale(5, 0, 0.5, 512)
+        expected = ministral3.layers.get_llama_4_attn_scale(5, mx.array([0]), 0.5, 512)
         expected = expected.astype(x.dtype)
         # Each forward runs on a cache of the first layer's that keeps nothing.
         default = attn(x, cache=model.transient_cache(x)[0])

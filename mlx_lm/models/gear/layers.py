@@ -206,11 +206,8 @@ class ConvKVGatedMixer(nn.Module):
         self.q_norm = GearRMSNorm(self.head_dim, eps=args.rms_norm_eps)
         self.k_norm = GearRMSNorm(self.head_dim, eps=args.rms_norm_eps)
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         B, L, _ = x.shape
-        x = self._apply_mask(x, mask)
 
         query = self.q_proj(x).reshape(B, L, self.n_heads, self.head_dim)
         key = self.k_proj(x).reshape(B, L, self.n_kv_heads, self.head_dim)
@@ -221,39 +218,23 @@ class ConvKVGatedMixer(nn.Module):
 
         key = self._conv(key, self.key_conv, cache, cache_idx=0)
         value = self._conv(value, self.value_conv, cache, cache_idx=1)
-        cache.advance(L)
 
         key = self._expand_kv(key)
         value = self._expand_kv(value)
 
         return self.o_proj(mx.sigmoid(query * key) * value)
 
-    def _apply_mask(self, x: mx.array, mask: Optional[mx.array]) -> mx.array:
-        if mask is None:
-            return x
-        return mx.where(mask[..., None], x, 0)
-
     def _conv(
         self,
         x: mx.array,
         conv: nn.Conv1d,
-        cache: Optional[StateCacheHandle],
+        cache: StateCacheHandle,
         cache_idx: int,
     ) -> mx.array:
         n_keep = self.L_cache - 1
-        state = cache[cache_idx]
-        if state is None:
-            state = mx.zeros((x.shape[0], n_keep, x.shape[-1]), dtype=x.dtype)
-        conv_input = mx.concatenate([state, x], axis=1)
+        conv_input = mx.concatenate([cache[cache_idx], x], axis=1)
         if n_keep > 0:
-            if cache.lengths is not None:
-                ends = mx.clip(cache.lengths, 0, x.shape[1])
-                positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-                cache[cache_idx] = mx.take_along_axis(conv_input, positions, axis=1)
-            else:
-                cache[cache_idx] = mx.contiguous(conv_input[:, -n_keep:, :])
-        else:
-            cache[cache_idx] = mx.zeros((x.shape[0], 0, x.shape[-1]), dtype=x.dtype)
+            cache[cache_idx] = mx.contiguous(conv_input[:, -n_keep:, :])
         return conv(conv_input)
 
     def _expand_kv(self, x: mx.array) -> mx.array:
@@ -333,7 +314,7 @@ class DecoderLayer(nn.Module):
         if self.is_attention_layer:
             h = self.self_attn(h, mask=mask, cache=cache)
         else:
-            h = self.local_mixer(h, mask=mask, cache=cache)
+            h = self.local_mixer(h, cache=cache)
 
         h = residual + self.post_attention_layernorm(h)
         residual = h

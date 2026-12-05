@@ -1,7 +1,5 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Optional
-
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -13,7 +11,7 @@ from mlx_lm.cache import (
     TokenStorageFactory,
 )
 from mlx_lm.layers.common import swiglu
-from mlx_lm.layers.recurrent import create_ssm_mask, ssm_update
+from mlx_lm.layers.recurrent import ssm_update
 from mlx_lm.models.mamba2.config import ModelArgs
 
 __all__ = [
@@ -77,20 +75,14 @@ class Mamba2Block(nn.Module):
             self.intermediate_size, self.hidden_size, bias=args.use_bias
         )
 
-    def __call__(
-        self,
-        hidden_states: mx.array,
-        *,
-        mask: mx.array | None = None,
-        cache: StateCacheHandle,
-    ) -> mx.array:
+    def __call__(self, hidden_states: mx.array, *, cache: StateCacheHandle) -> mx.array:
         projected = self.in_proj(hidden_states)
         gate, conv_input, dt = mx.split(
             projected,
             [self.intermediate_size, self.intermediate_size + self.conv_dim],
             axis=-1,
         )
-        conv_output = self._conv(conv_input, cache, mask)
+        conv_output = self._conv(conv_input, cache)
         hidden_states, B, C = mx.split(
             conv_output,
             [
@@ -99,37 +91,14 @@ class Mamba2Block(nn.Module):
             ],
             axis=-1,
         )
-        y = self._ssm(hidden_states, B, C, dt, cache, mask=mask)
-        if cache:
-            cache.advance(y.shape[1])
+        y = self._ssm(hidden_states, B, C, dt, cache)
         y = self.norm(y, gate)
         return self.out_proj(y)
 
-    def _conv(
-        self,
-        conv_input: mx.array,
-        cache: Optional[StateCacheHandle],
-        mask: Optional[mx.array],
-    ) -> mx.array:
-        if mask is not None:
-            conv_input = mx.where(mask[..., None], conv_input, 0)
-
-        if cache[0] is None:
-            conv_state = mx.zeros(
-                (conv_input.shape[0], self.conv_kernel_size - 1, self.conv_dim),
-                dtype=conv_input.dtype,
-            )
-        else:
-            conv_state = cache[0]
-        padded_input = mx.concatenate([conv_state, conv_input], axis=1)
+    def _conv(self, conv_input: mx.array, cache: StateCacheHandle) -> mx.array:
+        padded_input = mx.concatenate([cache[0], conv_input], axis=1)
         n_keep = self.conv_kernel_size - 1
-        if cache.lengths is not None:
-            t = padded_input.shape[1]
-            ends = mx.clip(cache.lengths, 0, t - n_keep)
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            cache[0] = mx.take_along_axis(padded_input, positions, axis=1)
-        else:
-            cache[0] = padded_input[:, -n_keep:, :]
+        cache[0] = padded_input[:, -n_keep:, :]
 
         conv_output = self.conv1d(padded_input)
         return nn.silu(conv_output)
@@ -140,8 +109,7 @@ class Mamba2Block(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
-        cache: Optional[StateCacheHandle],
-        mask: Optional[mx.array],
+        cache: StateCacheHandle,
     ) -> mx.array:
         batch_size, seq_len, _ = hidden_states.shape
         hidden_states = hidden_states.reshape(
@@ -149,11 +117,6 @@ class Mamba2Block(nn.Module):
         )
         B = B.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
         C = C.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
-        if cache:
-            state = cache[1]
-            lengths = cache.lengths
-        else:
-            state, lengths = None, None
         y, state = ssm_update(
             hidden_states,
             self.A_log,
@@ -162,13 +125,10 @@ class Mamba2Block(nn.Module):
             self.D,
             dt,
             self.dt_bias,
-            state,
+            cache[1],
             self.time_step_limit,
-            mask,
-            lengths,
         )
-        if cache:
-            cache[1] = state
+        cache[1] = state
         return y.reshape(batch_size, seq_len, self.intermediate_size)
 
 
@@ -178,10 +138,8 @@ class ResidualBlock(nn.Module):
         self.mixer = Mamba2Block(args, layer_idx)
         self.norm = nn.RMSNorm(args.hidden_size)
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
-        output = self.mixer(self.norm(x), mask=mask, cache=cache)
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
+        output = self.mixer(self.norm(x), cache=cache)
         return output + x
 
     def layer_cache(
@@ -213,8 +171,7 @@ class Mamba2(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         hidden = self.embeddings(inputs)
 
-        mask = create_ssm_mask(hidden, cache[0])
         for layer, c in zip(self.layers, cache):
-            hidden = layer(hidden, mask=mask, cache=c)
+            hidden = layer(hidden, cache=c)
 
         return self.norm_f(hidden)

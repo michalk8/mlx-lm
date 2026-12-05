@@ -166,13 +166,6 @@ class CompressedCacheHandle(LayerCacheHandle):
     def depends_on(self, *arrays: mx.array) -> None:
         self._storage.depends_on(*arrays)
 
-    # For the legacy caches' callers.
-    def is_trimmable(self) -> bool:
-        return False
-
-    def empty(self) -> bool:
-        return self.offset == 0
-
     @property
     def offset(self) -> int:
         """The positions the window has seen."""
@@ -195,15 +188,6 @@ class CompressedCacheHandle(LayerCacheHandle):
     @property
     def index_k(self) -> mx.array | None:
         return self._storage.sequence.index_k
-
-    # For the legacy caches' callers too.
-    @property
-    def state(self) -> tuple[mx.array, ...]:
-        return self._storage.state
-
-    @property
-    def nbytes(self) -> int:
-        return self._storage.nbytes
 
 
 class CompressedCache(LayerCache):

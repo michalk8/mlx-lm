@@ -86,25 +86,17 @@ class Attention(nn.Module):
         k = k.reshape(B, L, self.num_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
         v = v.reshape(B, L, self.num_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
 
-        if cache[0] is not None:
-            offset = cache[1].offset
-            last_k, last_v = cache[0][0], cache[0][1]
-        else:
-            offset = 0
-            last_k, last_v = None, None
-
         k_init = k
         v_init = v
-        k = self._custom_convolution(k, self.conv_k, state=last_k)
-        v = self._custom_convolution(v, self.conv_v, state=last_v)
-        q = self.rope(q, offset=offset)
-        k = self.rope(k, offset=offset)
+        k = self._custom_convolution(k, self.conv_k, state=cache[0][0])
+        v = self._custom_convolution(v, self.conv_v, state=cache[0][1])
+        q = self.rope(q, offset=cache[1].offset)
+        k = self.rope(k, offset=cache[1].offset)
 
-        if cache[0] is not None:
-            k, v = cache[1].update_and_fetch(k, v)
-            if L > 0:
-                cache[0][0] = k_init[:, :, -1:, :]
-                cache[0][1] = v_init[:, :, -1:, :]
+        k, v = cache[1].update_and_fetch(k, v)
+        if L > 0:
+            cache[0][0] = k_init[:, :, -1:, :]
+            cache[0][1] = v_init[:, :, -1:, :]
 
         out = scaled_dot_product_attention(
             q, k, v, cache=cache[1], scale=self.scale, mask=mask
@@ -112,13 +104,11 @@ class Attention(nn.Module):
         out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(out)
 
-    def _custom_convolution(self, u, weights, state=None):
+    def _custom_convolution(self, u, weights, state):
         B, H, L, D = u.shape
         weights = weights.reshape((1, H, self.conv_window, 1, 1))
         w0 = weights[:, :, 0]
         w1 = weights[:, :, 1]
-        if state is None:
-            state = mx.zeros((B, H, 1, D), u.dtype)
         if L > 1:
             u_prev = mx.concatenate([state, u[:, :, :-1]], axis=2)
         else:

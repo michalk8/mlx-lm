@@ -89,10 +89,6 @@ class StateCacheHandle(LayerCacheHandle):
     when the forward began. A write replaces the stored state; a recompute of
     the forward, as gradient checkpointing does, reads the same states."""
 
-    # For models written for the old caches.
-    lengths = None
-    left_padding = None
-
     def __init__(self, storage: StateStorage, *, offset: mx.array):
         super().__init__()
         self._storage = storage
@@ -107,10 +103,6 @@ class StateCacheHandle(LayerCacheHandle):
 
     def depends_on(self, *arrays: mx.array) -> None:
         self._storage.depends_on(*arrays)
-
-    def advance(self, num_tokens: int) -> None:
-        # For models written for the old caches: states advance as replaced.
-        del num_tokens
 
     @property
     def offset(self) -> mx.array:

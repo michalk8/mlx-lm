@@ -110,7 +110,6 @@ class Attention(nn.Module):
         # Use concatenate for keys
         keys = mx.concatenate([k_nope, k_pe_broadcasted], axis=-1)
 
-        # Update cache if needed
         keys, values = cache.update_and_fetch(keys, values)
 
         # Perform attention

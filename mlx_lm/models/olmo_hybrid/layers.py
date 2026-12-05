@@ -1,7 +1,5 @@
 # Copyright © 2026 Apple Inc.
 
-from typing import Any, Optional
-
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -102,22 +100,16 @@ class GatedDeltaNet(nn.Module):
 
         self.o_norm = RMSNormGated(self.head_v_dim, eps=args.layer_norm_epsilon)
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         B, S, _ = x.shape
 
         q = self.q_proj(x)
         k = self.k_proj(x)
         v = self.v_proj(x)
 
-        conv_q_state = cache[0]
-        conv_k_state = cache[1]
-        conv_v_state = cache[2]
-
-        q = self._apply_conv1d(q, self.q_conv1d, conv_q_state, cache, 0)
-        k = self._apply_conv1d(k, self.k_conv1d, conv_k_state, cache, 1)
-        v = self._apply_conv1d(v, self.v_conv1d, conv_v_state, cache, 2)
+        q = self._apply_conv1d(q, self.q_conv1d, cache, 0)
+        k = self._apply_conv1d(k, self.k_conv1d, cache, 1)
+        v = self._apply_conv1d(v, self.v_conv1d, cache, 2)
 
         q = q.reshape(B, S, self.num_k_heads, self.head_k_dim)
         k = k.reshape(B, S, self.num_k_heads, self.head_k_dim)
@@ -135,13 +127,11 @@ class GatedDeltaNet(nn.Module):
             self.A_log,
             self.dt_bias,
             state,
-            mask,
             use_kernel=not self.training,
             allow_neg_eigval=self.allow_neg_eigval,
         )
 
         cache[3] = state
-        cache.advance(S)
 
         gate = self.g_proj(x)
         out = out.reshape(-1, self.head_v_dim)
@@ -155,22 +145,12 @@ class GatedDeltaNet(nn.Module):
         self,
         x: mx.array,
         conv: nn.Conv1d,
-        conv_state: Optional[mx.array],
-        cache_slot: Optional[Any],
-        slot_idx: int,
+        cache: StateCacheHandle,
+        index: int,
     ) -> mx.array:
-        B, S, D = x.shape
+        padded = mx.concatenate([cache[index], x], axis=1)
         n_keep = self.conv_kernel_size - 1
-
-        if conv_state is not None:
-            padded = mx.concatenate([conv_state, x], axis=1)
-        else:
-            padded = mx.concatenate(
-                [mx.zeros((B, n_keep, D), dtype=x.dtype), x], axis=1
-            )
-
-        if cache_slot is not None:
-            cache_slot[slot_idx] = mx.contiguous(padded[:, -n_keep:, :])
+        cache[index] = mx.contiguous(padded[:, -n_keep:, :])
 
         return nn.silu(conv(padded))
 
@@ -185,10 +165,8 @@ class LinearAttentionDecoderLayer(nn.Module):
             args.hidden_size, eps=args.rms_norm_eps
         )
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
-        h = x + self.linear_attn(self.input_layernorm(x), mask=mask, cache=cache)
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
+        h = x + self.linear_attn(self.input_layernorm(x), cache=cache)
         out = h + self.mlp(self.post_attention_layernorm(h))
         return out
 

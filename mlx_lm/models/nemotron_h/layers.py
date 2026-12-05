@@ -1,7 +1,5 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Optional
-
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -107,13 +105,7 @@ class NemotronHMamba2Mixer(nn.Module):
             self.intermediate_size, self.hidden_size, bias=args.mamba_proj_bias
         )
 
-    def __call__(
-        self,
-        hidden_states: mx.array,
-        *,
-        mask: mx.array | None = None,
-        cache: StateCacheHandle,
-    ) -> mx.array:
+    def __call__(self, hidden_states: mx.array, *, cache: StateCacheHandle) -> mx.array:
 
         projected = self.in_proj(hidden_states)
 
@@ -122,7 +114,7 @@ class NemotronHMamba2Mixer(nn.Module):
             [self.intermediate_size, self.intermediate_size + self.conv_dim],
             axis=-1,
         )
-        conv_output = self._conv(conv_input, cache, mask)
+        conv_output = self._conv(conv_input, cache)
         hidden_states_ssm, B, C = mx.split(
             conv_output,
             [
@@ -131,9 +123,7 @@ class NemotronHMamba2Mixer(nn.Module):
             ],
             axis=-1,
         )
-        y = self._ssm(hidden_states_ssm, B, C, dt, cache, mask)
-        if cache:
-            cache.advance(y.shape[1])
+        y = self._ssm(hidden_states_ssm, B, C, dt, cache)
         y = self.norm(y, gate)
         return self.out_proj(y)
 
@@ -150,31 +140,10 @@ class NemotronHMamba2Mixer(nn.Module):
             )
         )
 
-    def _conv(
-        self,
-        conv_input: mx.array,
-        cache: Optional[StateCacheHandle],
-        mask: Optional[mx.array],
-    ) -> mx.array:
-        if mask is not None:
-            conv_input = mx.where(mask[..., None], conv_input, 0)
-
-        if cache[0] is None:
-            conv_state = mx.zeros(
-                (conv_input.shape[0], self.conv_kernel_size - 1, self.conv_dim),
-                dtype=conv_input.dtype,
-            )
-        else:
-            conv_state = cache[0]
-        padded_input = mx.concatenate([conv_state, conv_input], axis=1)
+    def _conv(self, conv_input: mx.array, cache: StateCacheHandle) -> mx.array:
+        padded_input = mx.concatenate([cache[0], conv_input], axis=1)
         n_keep = self.conv_kernel_size - 1
-        if cache.lengths is not None:
-            t = padded_input.shape[1]
-            ends = mx.clip(cache.lengths, 0, t - n_keep)
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            cache[0] = mx.take_along_axis(padded_input, positions, axis=1)
-        else:
-            cache[0] = padded_input[:, -n_keep:, :]
+        cache[0] = padded_input[:, -n_keep:, :]
 
         conv_output = self.conv1d(padded_input)
         return nn.silu(conv_output)
@@ -185,8 +154,7 @@ class NemotronHMamba2Mixer(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
-        cache: Optional[StateCacheHandle],
-        mask: Optional[mx.array],
+        cache: StateCacheHandle,
     ) -> mx.array:
         batch_size, seq_len, _ = hidden_states.shape
 
@@ -195,10 +163,6 @@ class NemotronHMamba2Mixer(nn.Module):
         )
         B = B.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
         C = C.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
-        if cache:
-            state = cache[1]
-        else:
-            state = None
 
         y, state = ssm_update(
             hidden_states,
@@ -208,12 +172,10 @@ class NemotronHMamba2Mixer(nn.Module):
             self.D.astype(hidden_states.dtype),
             dt,
             self.dt_bias,
-            state,
+            cache[1],
             self.time_step_limit,
-            mask,
         )
-        if cache:
-            cache[1] = state
+        cache[1] = state
 
         return y.reshape(batch_size, seq_len, self.intermediate_size)
 
@@ -423,8 +385,10 @@ class NemotronHBlock(nn.Module):
         cache: KVCacheHandle | StateCacheHandle | None = None,
     ) -> mx.array:
         hidden_states = self.norm(x)
-        if self.block_type == "M" or self.block_type == "*":
+        if self.block_type == "*":
             hidden_states = self.mixer(hidden_states, mask=mask, cache=cache)
+        elif self.block_type == "M":
+            hidden_states = self.mixer(hidden_states, cache=cache)
         else:
             hidden_states = self.mixer(hidden_states)
 

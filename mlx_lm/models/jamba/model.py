@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.jamba import checkpoint
 from mlx_lm.models.jamba.config import ModelArgs
@@ -28,17 +27,14 @@ class JambaModel(nn.Module):
         ]
         self.final_layernorm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
         self.attn_idx = args.layers_block_type.index("attention")
-        self.ssm_idx = args.layers_block_type.index("mamba")
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
         attn_mask = create_attention_mask(h, cache[self.attn_idx])
-        ssm_mask = create_ssm_mask(h, cache[self.ssm_idx])
 
         for layer, c in zip(self.layers, cache):
-            mask = attn_mask if layer.is_attn else ssm_mask
-            h = layer(h, mask=mask, cache=c)
+            h = layer(h, mask=attn_mask, cache=c)
 
         return self.final_layernorm(h)
 

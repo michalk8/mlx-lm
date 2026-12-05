@@ -8,7 +8,6 @@ from mlx.utils import tree_map
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.distributed import PipelineMixin, gather_last_axis
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.qwen3_5 import checkpoint
 from mlx_lm.models.qwen3_5.config import ModelArgs, TextModelArgs
@@ -30,7 +29,6 @@ class Qwen3_5TextModel(PipelineMixin, nn.Module):
             DecoderLayer(args=args, layer_idx=i) for i in range(args.num_hidden_layers)
         ]
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
-        self.ssm_idx = 0
         self.fa_idx = args.full_attention_interval - 1
 
     def __call__(
@@ -46,17 +44,13 @@ class Qwen3_5TextModel(PipelineMixin, nn.Module):
             hidden_states = self.embed_tokens(inputs)
 
         fa_mask = None
-        ssm_mask = None
         if self.fa_idx is not None:
             fa_mask = create_attention_mask(hidden_states, cache[self.fa_idx])
-        if self.ssm_idx is not None:
-            ssm_mask = create_ssm_mask(hidden_states, cache[self.ssm_idx])
 
         hidden_states = self.pipeline_receive(hidden_states)
 
         for layer, c in zip(self.pipeline_layers, cache):
-            mask = ssm_mask if layer.is_linear else fa_mask
-            hidden_states = layer(hidden_states, mask=mask, cache=c)
+            hidden_states = layer(hidden_states, mask=fa_mask, cache=c)
 
         hidden_states = self.pipeline_send(hidden_states, cache=cache[-1])
 
@@ -64,14 +58,10 @@ class Qwen3_5TextModel(PipelineMixin, nn.Module):
 
     def pipeline(self, group, split=None):
         super().pipeline(group, split=split)
-        self.ssm_idx = None
         self.fa_idx = None
         for e, l in enumerate(self.pipeline_layers):
-            if self.ssm_idx is None and l.is_linear:
-                self.ssm_idx = e
-            elif self.fa_idx is None and not l.is_linear:
+            if not l.is_linear:
                 self.fa_idx = e
-            if self.ssm_idx is not None and self.fa_idx is not None:
                 break
 
 

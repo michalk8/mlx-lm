@@ -29,10 +29,7 @@ def addcmul(x, y, z):
 
 class TokenShift(nn.Module):
     def __call__(self, x, state):
-        B, L, D = x.shape
-        if state is None:
-            state = mx.zeros((B, 1, D), x.dtype)
-        if L == 1:
+        if x.shape[1] == 1:
             return state
         else:
             return mx.concatenate([state, x[:, :-1, :]], axis=1)
@@ -215,11 +212,7 @@ class Rwkv7TimeMixing(nn.Module):
         return out, v_first
 
     def _wkv7(self, r, w, k, v, a, b, state):
-        B, L, _, _ = r.shape
-        if state is None:
-            state = mx.zeros(
-                (B, self.num_heads, self.head_dim, self.head_dim), dtype=r.dtype
-            )
+        L = r.shape[1]
 
         if mx.default_device() == mx.gpu and mx.metal.is_available():
             return wkv7_kernel(r, w, k, v, a, b, state)

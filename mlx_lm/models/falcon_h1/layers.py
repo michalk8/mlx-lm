@@ -1,7 +1,5 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Optional
-
 import mlx.core as mx
 import mlx.nn as nn
 
@@ -124,13 +122,7 @@ class FalconH1Mixer(nn.Module):
             self.intermediate_size, self.hidden_size, bias=args.projectors_bias
         )
 
-    def __call__(
-        self,
-        input_states: mx.array,
-        *,
-        cache: StateCacheHandle,
-        mask: mx.array | None = None,
-    ) -> mx.array:
+    def __call__(self, input_states: mx.array, *, cache: StateCacheHandle) -> mx.array:
         projected_states = self.in_proj(input_states)
 
         gate, conv_input, dt = mx.split(
@@ -139,7 +131,7 @@ class FalconH1Mixer(nn.Module):
             axis=-1,
         )
 
-        conv_output = self._conv(conv_input, cache, mask)
+        conv_output = self._conv(conv_input, cache)
 
         hidden_states, B, C = mx.split(
             conv_output,
@@ -150,9 +142,7 @@ class FalconH1Mixer(nn.Module):
             axis=-1,
         )
 
-        y = self._ssm(hidden_states, B, C, dt, cache, mask=mask)
-        if cache:
-            cache.advance(y.shape[1])
+        y = self._ssm(hidden_states, B, C, dt, cache)
 
         if self.mamba_rms_norm:
             y = self.norm(y, gate)
@@ -161,31 +151,10 @@ class FalconH1Mixer(nn.Module):
 
         return self.out_proj(y)
 
-    def _conv(
-        self,
-        conv_input: mx.array,
-        cache: Optional[StateCacheHandle],
-        mask: Optional[mx.array],
-    ) -> mx.array:
-        if mask is not None:
-            conv_input = mx.where(mask[..., None], conv_input, 0)
-
-        if cache[0] is None:
-            conv_state = mx.zeros(
-                (conv_input.shape[0], self.conv_kernel_size - 1, self.conv_dim),
-                dtype=conv_input.dtype,
-            )
-        else:
-            conv_state = cache[0]
-        padded_input = mx.concatenate([conv_state, conv_input], axis=1)
+    def _conv(self, conv_input: mx.array, cache: StateCacheHandle) -> mx.array:
+        padded_input = mx.concatenate([cache[0], conv_input], axis=1)
         n_keep = self.conv_kernel_size - 1
-        if cache.lengths is not None:
-            t = padded_input.shape[1]
-            ends = mx.clip(cache.lengths, 0, t - n_keep)
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            cache[0] = mx.take_along_axis(padded_input, positions, axis=1)
-        else:
-            cache[0] = padded_input[:, -n_keep:, :]
+        cache[0] = padded_input[:, -n_keep:, :]
 
         conv_output = self.conv1d(padded_input)
         return nn.silu(conv_output)
@@ -196,8 +165,7 @@ class FalconH1Mixer(nn.Module):
         B: mx.array,
         C: mx.array,
         dt: mx.array,
-        cache: Optional[StateCacheHandle],
-        mask: Optional[mx.array],
+        cache: StateCacheHandle,
     ) -> mx.array:
         batch_size, seq_len, _ = hidden_states.shape
         hidden_states = hidden_states.reshape(
@@ -205,11 +173,6 @@ class FalconH1Mixer(nn.Module):
         )
         B = B.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
         C = C.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
-        if cache:
-            state = cache[1]
-            lengths = cache.lengths
-        else:
-            state, lengths = None, None
         y, state = ssm_update(
             hidden_states,
             self.A_log,
@@ -218,13 +181,10 @@ class FalconH1Mixer(nn.Module):
             self.D,
             dt,
             self.dt_bias,
-            state,
+            cache[1],
             self.time_step_limit,
-            mask,
-            lengths,
         )
-        if cache:
-            cache[1] = state
+        cache[1] = state
         return y.reshape(batch_size, seq_len, self.intermediate_size)
 
 
@@ -313,13 +273,12 @@ class FalconH1DecoderLayer(nn.Module):
         *,
         cache: tuple[StateCacheHandle, KVCacheHandle],
         attn_mask: Mask | None = None,
-        mamba_mask: mx.array | None = None,
     ) -> mx.array:
 
         residual = h
         h = self.input_layernorm(h)
 
-        mamba_h = self.mamba(input_states=h, cache=cache[0], mask=mamba_mask)
+        mamba_h = self.mamba(input_states=h, cache=cache[0])
 
         attn_h = self.self_attn(
             h,

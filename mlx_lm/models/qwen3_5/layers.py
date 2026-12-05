@@ -73,9 +73,7 @@ class GatedDeltaNet(nn.Module):
 
         self.sharding_group = None
 
-    def __call__(
-        self, inputs: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, inputs: mx.array, *, cache: StateCacheHandle) -> mx.array:
         B, S, _ = inputs.shape
 
         if self.sharding_group is not None:
@@ -86,24 +84,9 @@ class GatedDeltaNet(nn.Module):
         b = self.in_proj_b(inputs)
         a = self.in_proj_a(inputs)
 
-        if cache[0] is not None:
-            conv_state = cache[0]
-        else:
-            conv_state = mx.zeros(
-                (B, self.conv_kernel_size - 1, self.conv_dim),
-                dtype=inputs.dtype,
-            )
-
-        if mask is not None:
-            qkv = mx.where(mask[..., None], qkv, 0)
-        conv_input = mx.concatenate([conv_state, qkv], axis=1)
+        conv_input = mx.concatenate([cache[0], qkv], axis=1)
         n_keep = self.conv_kernel_size - 1
-        if cache.lengths is not None:
-            ends = mx.clip(cache.lengths, 0, S)
-            positions = (ends[:, None] + mx.arange(n_keep))[..., None]
-            cache[0] = mx.take_along_axis(conv_input, positions, axis=1)
-        else:
-            cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
+        cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
         conv_out = nn.silu(self.conv1d(conv_input))
 
         q, k, v = [
@@ -115,7 +98,6 @@ class GatedDeltaNet(nn.Module):
             )
         ]
 
-        state = cache[1] if cache else None
         q, k = normalize_qk(q, k, inv_scale=self.head_k_dim**-0.5, eps=1e-6)
 
         out, state = gated_delta_update(
@@ -126,13 +108,11 @@ class GatedDeltaNet(nn.Module):
             b,
             self.A_log,
             self.dt_bias,
-            state,
-            mask,
+            cache[1],
             use_kernel=not self.training,
         )
 
         cache[1] = state
-        cache.advance(S)
 
         out = self.norm(out, z)
         out = self.out_proj(out.reshape(B, S, -1))
@@ -170,7 +150,7 @@ class DecoderLayer(nn.Module):
         cache: KVCacheHandle | StateCacheHandle,
     ) -> mx.array:
         if self.is_linear:
-            r = self.linear_attn(self.input_layernorm(x), mask=mask, cache=cache)
+            r = self.linear_attn(self.input_layernorm(x), cache=cache)
         else:
             r = self.self_attn(self.input_layernorm(x), mask=mask, cache=cache)
         h = x + r

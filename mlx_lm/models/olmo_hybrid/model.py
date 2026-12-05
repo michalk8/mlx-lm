@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.olmo_hybrid import checkpoint
 from mlx_lm.models.olmo_hybrid.config import ModelArgs
@@ -38,10 +37,6 @@ class OlmoHybridModel(nn.Module):
             (i for i, lt in enumerate(args.layer_types) if lt == "full_attention"),
             None,
         )
-        self._lin_idx = next(
-            (i for i, lt in enumerate(args.layer_types) if lt == "linear_attention"),
-            None,
-        )
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
@@ -49,15 +44,12 @@ class OlmoHybridModel(nn.Module):
         fa_mask = None
         if self._fa_idx is not None:
             fa_mask = create_attention_mask(h, cache[self._fa_idx])
-        ssm_mask = None
-        if self._lin_idx is not None:
-            ssm_mask = create_ssm_mask(h, cache[self._lin_idx])
 
         for layer, c in zip(self.layers, cache):
             if isinstance(layer, FullAttentionDecoderLayer):
                 h = layer(h, mask=fa_mask, cache=c)
             else:
-                h = layer(h, mask=ssm_mask, cache=c)
+                h = layer(h, cache=c)
 
         return self.norm(h)
 

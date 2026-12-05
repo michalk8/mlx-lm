@@ -42,17 +42,11 @@ class Conv1d(nn.Module):
         self.weight = mx.zeros((channels, kernel_size, 1))
         self.bias = mx.zeros((channels,))
 
-    def __call__(
-        self, x: mx.array, *, cache: mx.array | None
-    ) -> tuple[mx.array, mx.array]:
+    def __call__(self, x: mx.array, *, cache: mx.array) -> tuple[mx.array, mx.array]:
         B, L, C = x.shape
         groups, K, _ = self.weight.shape
 
-        # The legacy caches hold no state before the first forward.
-        if cache is not None:
-            x = mx.concatenate([cache, x], axis=1)
-        else:
-            x = mx.pad(x, [(0, 0), (K - 1, 0), (0, 0)])
+        x = mx.concatenate([cache, x], axis=1)
 
         y = mx.conv_general(x, self.weight, groups=groups)
         y = y + self.bias
@@ -116,7 +110,7 @@ class RGLRU(nn.Module):
         self.recurrent_gate_bias = mx.zeros((self.num_heads, self.head_dim))
 
     def __call__(
-        self, x: mx.array, *, cache: mx.array | None, offset: int | mx.array = 0
+        self, x: mx.array, *, cache: mx.array, offset: int | mx.array = 0
     ) -> tuple[mx.array, mx.array]:
         B, L, _ = x.shape
 

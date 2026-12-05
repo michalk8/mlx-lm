@@ -5,7 +5,6 @@ import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
 from mlx_lm.layers.attention import create_attention_mask
-from mlx_lm.layers.recurrent import create_ssm_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.granitemoehybrid import checkpoint
 from mlx_lm.models.granitemoehybrid.config import ModelArgs
@@ -34,25 +33,16 @@ class GraniteMoeHybridModel(nn.Module):
             if "attention" in args.layer_types
             else None
         )
-        self.ssm_idx = (
-            args.layer_types.index("mamba") if "mamba" in args.layer_types else None
-        )
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         hidden_states = self.embed_tokens(inputs) * self.embedding_multiplier
 
-        # Create masks based on what layer types exist
         attn_mask = None
-        mamba_mask = None
-
         if self.fa_idx is not None:
             attn_mask = create_attention_mask(hidden_states, cache[self.fa_idx])
-        if self.ssm_idx is not None:
-            mamba_mask = create_ssm_mask(hidden_states, cache[self.ssm_idx])
 
         for layer, c in zip(self.layers, cache):
-            mask = attn_mask if layer.layer_type == "attention" else mamba_mask
-            hidden_states = layer(hidden_states, mask=mask, cache=c)
+            hidden_states = layer(hidden_states, mask=attn_mask, cache=c)
 
         return self.norm(hidden_states)
 

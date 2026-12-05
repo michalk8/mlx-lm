@@ -138,8 +138,7 @@ class Attention(nn.Module):
                     self.q_norm.scale,
                     self.k_norm.scale,
                     self._rope_freqs,
-                    # The legacy caches' offset is an int.
-                    mx.array(offset).reshape(1),
+                    offset,
                     self._norm_eps,
                     self._rope_mscale,
                     self._rope_base,

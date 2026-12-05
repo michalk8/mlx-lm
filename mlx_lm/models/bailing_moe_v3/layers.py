@@ -12,7 +12,7 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import MultiLinear, scaled_dot_product_attention
+from mlx_lm.layers.attention import MultiLinear
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.moe import SwitchGLU
 from mlx_lm.layers.recurrent import gated_delta_update, normalize_qk
@@ -98,13 +98,11 @@ class BailingKDA(nn.Module):
         self.o_norm = nn.RMSNorm(self.head_dim, eps=args.rms_norm_eps)
         self.o_proj = nn.Linear(self.projection_size, args.hidden_size, bias=False)
 
-    def __call__(
-        self, x: mx.array, *, mask: mx.array | None = None, cache: StateCacheHandle
-    ) -> mx.array:
+    def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
         batch, length, _ = x.shape
-        q = self._causal_conv(self.q_proj(x), self.q_conv1d, cache, 0, mask)
-        k = self._causal_conv(self.k_proj(x), self.k_conv1d, cache, 1, mask)
-        v = self._causal_conv(self.v_proj(x), self.v_conv1d, cache, 2, mask)
+        q = self._causal_conv(self.q_proj(x), self.q_conv1d, cache, 0)
+        k = self._causal_conv(self.k_proj(x), self.k_conv1d, cache, 1)
+        v = self._causal_conv(self.v_proj(x), self.v_conv1d, cache, 2)
         q = q.reshape(batch, length, self.num_heads, self.head_dim)
         k = k.reshape(batch, length, self.num_heads, self.head_dim)
         v = v.reshape(batch, length, self.num_heads, self.head_dim)
@@ -122,12 +120,10 @@ class BailingKDA(nn.Module):
             self.A_log.reshape(self.num_heads, 1),
             self.dt_bias.reshape(self.num_heads, self.head_dim),
             state=state,
-            mask=mask,
             use_kernel=not self.training,
             lower_bound=self.lower_bound,
         )
         cache[3] = state
-        cache.advance(length)
 
         output_gate = self.g_proj(x).reshape(
             batch, length, self.num_heads, self.head_dim
@@ -155,27 +151,11 @@ class BailingKDA(nn.Module):
         )
 
     def _causal_conv(
-        self,
-        x: mx.array,
-        conv: nn.Conv1d,
-        cache: StateCacheHandle | None,
-        cache_index: int,
-        mask: mx.array | None,
+        self, x: mx.array, conv: nn.Conv1d, cache: StateCacheHandle, cache_index: int
     ) -> mx.array:
-        batch, length, dim = x.shape
-        if mask is not None:
-            x = mx.where(mask[..., None], x, 0)
-        previous = cache[cache_index]
-        if previous is None:
-            previous = mx.zeros((batch, self.conv_kernel_size - 1, dim), dtype=x.dtype)
-        conv_input = mx.concatenate([previous, x], axis=1)
+        conv_input = mx.concatenate([cache[cache_index], x], axis=1)
         keep = self.conv_kernel_size - 1
-        if cache.lengths is not None:
-            ends = mx.clip(cache.lengths, 0, length)
-            positions = (ends[:, None] + mx.arange(keep))[..., None]
-            cache[cache_index] = mx.take_along_axis(conv_input, positions, axis=1)
-        else:
-            cache[cache_index] = mx.contiguous(conv_input[:, -keep:, :])
+        cache[cache_index] = mx.contiguous(conv_input[:, -keep:, :])
         return nn.silu(conv(conv_input))
 
 
@@ -277,13 +257,8 @@ class BailingMLA(nn.Module):
             keys = self.embed_q(kv_latent, transpose=False)
             values = self.unembed_out(kv_latent)
 
-        output = scaled_dot_product_attention(
-            q_nope,
-            keys,
-            values,
-            cache=cache,
-            scale=self.scale,
-            mask=pe_scores,
+        output = mx.fast.scaled_dot_product_attention(
+            q_nope, keys, values, scale=self.scale, mask=pe_scores
         )
         if length == 1:
             output = self.unembed_out(output)
@@ -400,7 +375,11 @@ class BailingDecoderLayer(nn.Module):
         mask: mx.array | None = None,
         cache: RawKVCacheHandle | StateCacheHandle,
     ) -> mx.array:
-        hidden = x + self.attention(self.input_layernorm(x), mask=mask, cache=cache)
+        if self.is_linear:
+            r = self.attention(self.input_layernorm(x), cache=cache)
+        else:
+            r = self.attention(self.input_layernorm(x), mask=mask, cache=cache)
+        hidden = x + r
         return hidden + self.mlp(self.post_attention_layernorm(hidden))
 
     def layer_cache(

@@ -11,7 +11,6 @@ from mlx.utils import tree_flatten, tree_map, tree_map_with_path, tree_unflatten
 from tqdm import tqdm
 
 from mlx_lm.cache import HandleEntry, ModelCache, TransientTokenStorage
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import ZeroCenteredRMSNorm
 from mlx_lm.layers.moe import SwitchLinear
 from mlx_lm.quant.utils import load_data
@@ -435,7 +434,7 @@ def awq_quantize(
         wq = mx.quantize(w, bits=bits, group_size=group_size)
         return mx.dequantize(*wq, bits=bits, group_size=group_size)
 
-    mask = create_attention_mask(inputs)
+    mask = "causal" if inputs.shape[1] > 1 else None
 
     embed = dict(model.named_modules())[awq_config.embed].to_quantized(
         group_size=embed_group_size, bits=embed_bits

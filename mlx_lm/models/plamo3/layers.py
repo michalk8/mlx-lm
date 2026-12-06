@@ -12,7 +12,6 @@ from mlx_lm.cache import (
     ModelCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.rope import initialize_rope
 from mlx_lm.models.plamo3.config import ModelArgs
@@ -288,10 +287,10 @@ class Plamo3Decoder(nn.Module):
 
     def __call__(self, x: mx.array, *, cache: ModelCacheHandle) -> mx.array:
 
-        full_mask = create_attention_mask(x, cache[self.full_idx])
+        full_mask = cache[self.full_idx].make_mask()
         sliding_window_mask = None
         if self.swa_idx is not None:
-            sliding_window_mask = create_attention_mask(x, cache[self.swa_idx])
+            sliding_window_mask = cache[self.swa_idx].make_mask()
 
         for layer, c in zip(self.layers, cache):
             mask = full_mask if layer.full_attn else sliding_window_mask

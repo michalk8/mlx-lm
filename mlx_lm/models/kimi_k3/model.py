@@ -7,7 +7,6 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import shard_inplace, shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.kimi_k3 import checkpoint
 from mlx_lm.models.kimi_k3.config import ModelArgs, TextArgs
@@ -55,9 +54,7 @@ class KimiK3TextModel(nn.Module):
         boundary_dtype = h.dtype
 
         if self.attn_idx is not None:
-            attn_mask = create_attention_mask(
-                h, cache[self.attn_idx], return_array=True
-            )
+            attn_mask = cache[self.attn_idx].make_mask(return_array=True)
         else:
             attn_mask = None
 

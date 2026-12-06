@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.afmoe import checkpoint
 from mlx_lm.models.afmoe.config import ModelArgs
 from mlx_lm.models.afmoe.layers import DecoderLayer
@@ -50,10 +49,10 @@ class AfmoeModel(nn.Module):
         if self.mup_enabled:
             h = h * math.sqrt(self.hidden_size)
 
-        fa_mask = create_attention_mask(h, cache[self.fa_idx])
+        fa_mask = cache[self.fa_idx].make_mask()
         swa_mask = None
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(h, cache[self.swa_idx])
+            swa_mask = cache[self.swa_idx].make_mask()
 
         for layer, c in zip(self.layers, cache):
             mask = swa_mask if layer.use_sliding else fa_mask

@@ -4,7 +4,6 @@ from mlx import core as mx
 from mlx import nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gptj import checkpoint
 from mlx_lm.models.gptj.config import ModelArgs
@@ -33,7 +32,7 @@ class GPTJModel(nn.Module):
 
         hidden_states = self.wte(inputs)
 
-        mask = create_attention_mask(hidden_states, cache[0])
+        mask = cache[0].make_mask()
 
         for c, block in zip(cache, self.h):
             hidden_states = block(inputs=hidden_states, mask=mask, cache=c)

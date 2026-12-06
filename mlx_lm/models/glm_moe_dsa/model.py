@@ -3,7 +3,6 @@
 import mlx.core as mx
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.deepseek_v32.model import DeepseekV32Model
 from mlx_lm.models.deepseek_v32.model import Model as DSV32Model
 from mlx_lm.models.glm_moe_dsa.config import ModelArgs
@@ -26,7 +25,7 @@ class GlmMoeDsaModel(DeepseekV32Model):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
-        mask = create_attention_mask(h, cache[0][0], return_array=True)
+        mask = cache[0][0].make_mask(return_array=True)
 
         h = self.pipeline_receive(h)
 

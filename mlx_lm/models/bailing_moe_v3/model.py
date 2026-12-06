@@ -4,7 +4,6 @@ import mlx.core as mx
 from mlx import nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.bailing_moe_v3 import checkpoint
 from mlx_lm.models.bailing_moe_v3.config import ModelArgs
 from mlx_lm.models.bailing_moe_v3.layers import BailingDecoderLayer
@@ -33,9 +32,7 @@ class BailingModel(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         hidden = self.word_embeddings(inputs)
         attention_mask = (
-            create_attention_mask(
-                hidden, cache[self.attention_index], return_array=True
-            )
+            cache[self.attention_index].make_mask(return_array=True)
             if self.attention_index is not None
             else None
         )

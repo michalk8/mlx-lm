@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.baichuan_m1 import checkpoint
 from mlx_lm.models.baichuan_m1.config import ModelArgs
 from mlx_lm.models.baichuan_m1.layers import DecoderLayer
@@ -41,18 +40,12 @@ class BaichuanModel(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         x = self.embed_tokens(inputs)
 
-        if self.first_global_idx is None:
-            c_global = None
-        else:
-            c_global = cache[self.first_global_idx][1]
-
-        if self.first_swa_idx is None:
-            c_swa = None
-        else:
-            c_swa = cache[self.first_swa_idx][1]
-
-        global_mask = create_attention_mask(x, c_global)
-        swa_mask = create_attention_mask(x, c_swa)
+        # A config with one kind of layer has no mask for the other.
+        global_mask = swa_mask = None
+        if self.first_global_idx is not None:
+            global_mask = cache[self.first_global_idx][1].make_mask()
+        if self.first_swa_idx is not None:
+            swa_mask = cache[self.first_swa_idx][1].make_mask()
 
         for l, (layer, c) in enumerate(zip(self.layers, cache)):
             mask = swa_mask if l in self.swa_layers else global_mask

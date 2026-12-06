@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.olmo3.config import ModelArgs
 from mlx_lm.models.olmo3.layers import Olmo3DecoderLayer
@@ -32,8 +31,8 @@ class Olmo3Model(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
-        full_mask = create_attention_mask(h, cache[self.ga_idx])
-        sliding_window_mask = create_attention_mask(h, cache[self.swa_idx])
+        full_mask = cache[self.ga_idx].make_mask()
+        sliding_window_mask = cache[self.swa_idx].make_mask()
 
         for layer, c, layer_type in zip(self.layers, cache, self.layer_types):
             mask = full_mask if layer_type == "full_attention" else sliding_window_mask

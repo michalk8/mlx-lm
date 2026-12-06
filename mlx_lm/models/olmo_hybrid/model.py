@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.olmo_hybrid import checkpoint
 from mlx_lm.models.olmo_hybrid.config import ModelArgs
@@ -43,7 +42,7 @@ class OlmoHybridModel(nn.Module):
 
         fa_mask = None
         if self._fa_idx is not None:
-            fa_mask = create_attention_mask(h, cache[self._fa_idx])
+            fa_mask = cache[self._fa_idx].make_mask()
 
         for layer, c in zip(self.layers, cache):
             if isinstance(layer, FullAttentionDecoderLayer):

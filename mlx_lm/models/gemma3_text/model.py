@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import ZeroCenteredRMSNorm
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma3_text import checkpoint
@@ -45,10 +44,10 @@ class Gemma3TextModel(nn.Module):
             h = self.embed_tokens(inputs)
         h = h * mx.array(self.args.hidden_size**0.5, mx.bfloat16).astype(h.dtype)
 
-        global_mask = create_attention_mask(h, cache[self.sliding_window_pattern - 1])
+        global_mask = cache[self.sliding_window_pattern - 1].make_mask()
 
         if self.sliding_window_pattern > 1:
-            sliding_window_mask = create_attention_mask(h, cache[0])
+            sliding_window_mask = cache[0].make_mask()
         else:
             sliding_window_mask = None
         for i, (layer, c) in enumerate(zip(self.layers, cache)):

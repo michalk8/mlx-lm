@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gpt2 import checkpoint
 from mlx_lm.models.gpt2.config import ModelArgs
@@ -39,7 +38,7 @@ class GPT2Model(nn.Module):
 
         hidden_states += self.wpe(position_ids)
 
-        mask = create_attention_mask(hidden_states, cache[0])
+        mask = cache[0].make_mask()
 
         for layer, c in zip(self.h, cache):
             hidden_states = layer(hidden_states, mask=mask, cache=c)

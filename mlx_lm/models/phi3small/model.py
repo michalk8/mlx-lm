@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.phi3small import checkpoint
 from mlx_lm.models.phi3small.config import ModelArgs
@@ -38,7 +37,7 @@ class Phi3Model(nn.Module):
         if self.mup_embedding_multiplier:
             h = self.mup_embedding_multiplier * h
 
-        mask = create_attention_mask(h, cache[0], return_array=True)
+        mask = cache[0].make_mask(return_array=True)
 
         for layer, c in zip(self.layers, cache):
             h = layer(h, mask=mask, cache=c)

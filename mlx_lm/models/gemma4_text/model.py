@@ -7,7 +7,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, Mask, ModelCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma4_text import checkpoint
 from mlx_lm.models.gemma4_text.config import ModelArgs
@@ -106,7 +105,7 @@ class Gemma4TextModel(nn.Module):
 
         # Apply each layer. We save all intermediate kvs and grab the previous one
         # for the shared kv layers.
-        masks = self._make_masks(h, cache=cache)
+        masks = self._make_masks(cache=cache)
         intermediates = [None] * len(self.layers)
         for idx, (layer, mask, prev_idx, per_layer_input) in enumerate(
             zip(
@@ -187,12 +186,12 @@ class Gemma4TextModel(nn.Module):
 
         return (per_layer_projection + per_layer_inputs) * self.per_layer_input_scale
 
-    def _make_masks(self, h: mx.array, *, cache: ModelCacheHandle) -> list[Mask | None]:
+    def _make_masks(self, *, cache: ModelCacheHandle) -> list[Mask | None]:
         mask = {}
         masks = []
         for l, prev_idx in zip(self.layers, self.previous_kvs):
             if l.layer_type not in mask:
-                mask[l.layer_type] = create_attention_mask(h, cache[prev_idx])
+                mask[l.layer_type] = cache[prev_idx].make_mask()
             masks.append(mask[l.layer_type])
         return masks
 

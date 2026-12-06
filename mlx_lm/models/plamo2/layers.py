@@ -14,7 +14,6 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import swiglu
 from mlx_lm.layers.recurrent import ssm_update
 from mlx_lm.models.plamo2.config import ModelArgs
@@ -344,7 +343,7 @@ class PlamoDecoder(nn.Module):
 
     def __call__(self, x: mx.array, *, cache: ModelCacheHandle) -> mx.array:
 
-        attn_mask = create_attention_mask(x, cache[self.fa_idx])
+        attn_mask = cache[self.fa_idx].make_mask()
 
         for (
             l,

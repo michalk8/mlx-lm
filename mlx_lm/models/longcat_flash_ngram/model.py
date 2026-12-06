@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.longcat_flash.layers import LongcatFlashDecoderLayer
 from mlx_lm.models.longcat_flash.model import Model as LongcatFlashLM
@@ -32,7 +31,7 @@ class LongcatFlashNgramModel(nn.Module):
 
         h = self.ngram_embeddings(inputs, cache=cache[0])
 
-        mask = create_attention_mask(h, cache[1][0], return_array=True)
+        mask = cache[1][0].make_mask(return_array=True)
 
         for layer, c in zip(self.layers, cache[1:]):
             h = layer(h, mask=mask, cache=c)

@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma3n import checkpoint
 from mlx_lm.models.gemma3n.config import ModelArgs, TextConfig
@@ -120,14 +119,8 @@ class LanguageModel(nn.Module):
         per_layer_inputs = self.get_per_layer_inputs(inputs)
         per_layer_inputs = self.project_per_layer_inputs(h, per_layer_inputs)
 
-        global_mask = create_attention_mask(
-            h,
-            cache[self.first_full_idx],
-        )
-        sliding_window_mask = create_attention_mask(
-            h,
-            cache[self.first_sliding_idx],
-        )
+        global_mask = cache[self.first_full_idx].make_mask()
+        sliding_window_mask = cache[self.first_sliding_idx].make_mask()
         h0 = h
 
         # Expand hidden_states to support per-layer inputs

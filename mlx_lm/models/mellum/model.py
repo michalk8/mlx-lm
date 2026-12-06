@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.mellum import checkpoint
 from mlx_lm.models.mellum.config import ModelArgs
@@ -49,9 +48,9 @@ class MellumModel(nn.Module):
         else:
             h = self.embed_tokens(inputs)
 
-        full_mask = create_attention_mask(h, cache[self._first_full])
+        full_mask = cache[self._first_full].make_mask()
         if self._first_sliding is not None:
-            sliding_mask = create_attention_mask(h, cache[self._first_sliding])
+            sliding_mask = cache[self._first_sliding].make_mask()
         else:
             sliding_mask = None
 

@@ -7,7 +7,6 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import shard_inplace, shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.distributed import PipelineMixin
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.deepseek_v3.layers import DeepseekV3MLP
@@ -50,7 +49,7 @@ class Mistral4Model(DeepseekV3Model, PipelineMixin, nn.Module):
 
         offset = cache[0].offset
         # Prefill may get "causal"; decode (L == 1) gets None or an array.
-        mask = create_attention_mask(h, cache[0])
+        mask = cache[0].make_mask()
 
         attn_scale = get_llama_4_attn_scale(
             h.shape[1],

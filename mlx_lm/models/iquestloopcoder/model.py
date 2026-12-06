@@ -8,7 +8,6 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import shard_linear
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.iquestloopcoder.config import ModelArgs
 from mlx_lm.models.iquestloopcoder.layers import LoopGateProjection, TransformerBlock
@@ -48,8 +47,8 @@ class IQuestLoopCoderModel(nn.Module):
         B, L = inputs.shape[:2]
         h = self.embed_tokens(inputs)
 
-        mask = create_attention_mask(h, cache[0])
-        window_mask = create_attention_mask(h, cache[len(self.layers)])
+        mask = cache[0].make_mask()
+        window_mask = cache[len(self.layers)].make_mask()
 
         # The first loop's keys and values, with the handle that holds them.
         loop1_kv = []

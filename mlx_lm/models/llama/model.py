@@ -7,7 +7,6 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.llama import checkpoint
 from mlx_lm.models.llama.config import ModelArgs
@@ -53,9 +52,9 @@ class LlamaModel(nn.Module):
         else:
             h = self.embed_tokens(inputs)
 
-        fa_mask = create_attention_mask(h, cache[self.fa_idx])
+        fa_mask = cache[self.fa_idx].make_mask()
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(h, cache[self.swa_idx])
+            swa_mask = cache[self.swa_idx].make_mask()
 
         for layer, cache in zip(self.layers, cache):
             mask = swa_mask if layer.use_sliding else fa_mask

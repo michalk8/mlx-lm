@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.granitemoehybrid import checkpoint
 from mlx_lm.models.granitemoehybrid.config import ModelArgs
@@ -39,7 +38,7 @@ class GraniteMoeHybridModel(nn.Module):
 
         attn_mask = None
         if self.fa_idx is not None:
-            attn_mask = create_attention_mask(hidden_states, cache[self.fa_idx])
+            attn_mask = cache[self.fa_idx].make_mask()
 
         for layer, c in zip(self.layers, cache):
             hidden_states = layer(hidden_states, mask=attn_mask, cache=c)

@@ -7,7 +7,6 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import shard_inplace, shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.step3p5 import checkpoint
 from mlx_lm.models.step3p5.config import ModelArgs
@@ -46,10 +45,10 @@ class Step3p5Model(nn.Module):
         swa_mask = None
 
         if self._full_idx is not None:
-            full_mask = create_attention_mask(h, cache[self._full_idx])
+            full_mask = cache[self._full_idx].make_mask()
 
         if self._swa_idx is not None:
-            swa_mask = create_attention_mask(h, cache[self._swa_idx])
+            swa_mask = cache[self._swa_idx].make_mask()
 
         for layer, c in zip(self.layers, cache):
             mask = swa_mask if layer.is_sliding else full_mask

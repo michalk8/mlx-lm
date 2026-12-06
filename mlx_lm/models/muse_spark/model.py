@@ -8,7 +8,6 @@ from mlx import nn
 from mlx.nn.layers.distributed import shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import splice
 from mlx_lm.layers.distributed import PipelineMixin, gather_last_axis
 from mlx_lm.models.base import BaseModel
@@ -57,9 +56,9 @@ class MuseSparkTextModel(PipelineMixin, nn.Module):
 
         layers = self.pipeline_layers
 
-        fa_mask = create_attention_mask(h, cache[self.fa_idx])
+        fa_mask = cache[self.fa_idx].make_mask()
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(h, cache[self.swa_idx])
+            swa_mask = cache[self.swa_idx].make_mask()
 
         rank, size = self.pipeline_rank, self.pipeline_size
         attn_input = None

@@ -14,7 +14,6 @@ from mlx.utils import tree_flatten, tree_map
 from mlx_lm.cache import DenseTokenStorage, KVCache, ModelCache, make_token_storage
 from mlx_lm.kernels.gated_delta import gated_delta_kernel
 from mlx_lm.layers import rope as rope_layers
-from mlx_lm.layers.attention import create_causal_mask
 from mlx_lm.layers.recurrent import (
     gated_delta_ops,
     gated_delta_update,
@@ -25,11 +24,6 @@ from mlx_lm.models import model_package
 
 
 class TestModels(unittest.TestCase):
-    def test_mask_with_window(self):
-        mask = create_causal_mask(5, window_size=3)
-        expected_sums = mx.array([1, 2, 3, 3, 3])
-        sums = mask.sum(axis=1)
-        self.assertTrue(mx.array_equal(sums, expected_sums))
 
     def test_llama_model_sliding_attention(self):
         from mlx_lm.models import llama

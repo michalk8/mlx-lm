@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import LayerEntry, ModelCacheHandle, TokenStorageFactory
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.nanbeige import checkpoint
 from mlx_lm.models.nanbeige.config import ModelArgs
@@ -33,7 +32,7 @@ class NanbeigeModel(nn.Module):
 
         n_layers = len(self.layers)
 
-        mask = create_attention_mask(h, cache[0])
+        mask = cache[0].make_mask()
 
         # The layer stack is applied num_loops times with shared weights.
         # Each loop has its own KV cache entries and, unless

@@ -17,7 +17,6 @@ from mlx_lm.cache import (
     StateCacheHandle,
     TokenStorageFactory,
 )
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import ZeroCenteredRMSNorm
 
 __all__ = [
@@ -382,7 +381,7 @@ class Griffin(nn.Module):
         if self.scale_by_sqrt_dim:
             x = x * math.sqrt(x.shape[-1])
 
-        mask = create_attention_mask(x, cache[self.swa_idx])
+        mask = cache[self.swa_idx].make_mask()
 
         for i, block in enumerate(self.layers):
             x = block(x, mask=mask, cache=cache[i])

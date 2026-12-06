@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.common import ZeroCenteredRMSNorm
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gemma2.config import ModelArgs
@@ -33,7 +32,7 @@ class GemmaModel(nn.Module):
         h = self.embed_tokens(inputs)
         h = h * (self.args.hidden_size**0.5)
 
-        mask = create_attention_mask(h, cache[0], return_array=True)
+        mask = cache[0].make_mask(return_array=True)
 
         for layer, c in zip(self.layers, cache):
             h = layer(h, mask=mask, cache=c)

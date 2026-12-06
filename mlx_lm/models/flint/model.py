@@ -7,7 +7,6 @@ import mlx.nn as nn
 from mlx.nn.layers.distributed import shard_inplace, shard_linear
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.flint import checkpoint
 from mlx_lm.models.flint.config import ModelArgs
@@ -49,9 +48,9 @@ class FlintModel(nn.Module):
         fa_mask = None
         swa_mask = None
         if self.fa_idx is not None:
-            fa_mask = create_attention_mask(h, cache[self.fa_idx])
+            fa_mask = cache[self.fa_idx].make_mask()
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(h, cache[self.swa_idx])
+            swa_mask = cache[self.swa_idx].make_mask()
 
         for layer, c in zip(self.layers, cache, strict=True):
             mask = swa_mask if layer.use_sliding else fa_mask

@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gpt_bigcode.config import ModelArgs
 from mlx_lm.models.gpt_bigcode.layers import TransformerBlock
@@ -33,7 +32,7 @@ class GPTBigCodeModel(nn.Module):
 
         position_ids = cache[0].offset[:, None] + mx.arange(L)
 
-        mask = create_attention_mask(hidden_states, cache[0])
+        mask = cache[0].make_mask()
 
         hidden_states += self.wpe(position_ids)
 

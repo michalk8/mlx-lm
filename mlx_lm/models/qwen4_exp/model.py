@@ -6,7 +6,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.qwen4_exp import checkpoint
 from mlx_lm.models.qwen4_exp.config import ModelArgs, TextArgs
@@ -41,7 +40,7 @@ class Qwen4ExpModel(nn.Module):
 
         # The attention layers share the mask of the first one.
         attn_cache = cache[self.first_attention]
-        mask = create_attention_mask(h, cache=attn_cache[0])
+        mask = attn_cache[0].make_mask()
 
         h = mx.tile(h, (1, 1, self.hc))
         for layer, c in zip(self.layers, cache, strict=True):

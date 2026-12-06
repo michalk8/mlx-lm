@@ -15,8 +15,6 @@ __all__ = [
     "QuantizedMultiLinear",
     "SPARSE_QUERY_BLOCK",
     "blocked_topk",
-    "create_attention_mask",
-    "create_causal_mask",
     "fused_sparse_attention",
     "min_context",
     "quantized_scaled_dot_product_attention",
@@ -85,27 +83,6 @@ def quantized_scaled_dot_product_attention(
         out = mx.reshape(out, (B, n_q_heads, L, -1))
 
     return out
-
-
-def create_causal_mask(N: int, window_size: int | None = None) -> mx.array:
-    positions = mx.arange(N)
-    linds = positions[:, None]
-    rinds = positions[None]
-    mask = linds >= rinds
-    if window_size is not None:
-        mask = mask & (linds < rinds + window_size)
-    return mask
-
-
-def create_attention_mask(h, cache=None, *, return_array: bool = False):
-    if cache is not None:
-        return cache.make_mask(return_array=return_array)
-    N = h.shape[1]
-    if N == 1:
-        return None
-    if return_array:
-        return create_causal_mask(N)
-    return "causal"
 
 
 class MultiLinear(nn.Module):

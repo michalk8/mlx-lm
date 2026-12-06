@@ -107,14 +107,12 @@ class _SparsePrefillTests:
         self.assertTrue(bool(mx.all(mx.argmax(dense, -1) == mx.argmax(sparse, -1))))
 
     def test_blocked_topk_matches_indexer(self):
-        from mlx_lm.layers.attention import create_causal_mask
-
         model = self.module.Model(self._args())
         mx.eval(model.parameters())
         indexer = model.model.layers[0].self_attn.indexer
         x = mx.random.normal((1, 64, 64))
         qr = mx.random.normal((1, 64, 32))
-        mask = create_causal_mask(64)
+        mask = mx.arange(64)[:, None] >= mx.arange(64)[None]
         # Each call writes the first layer's indexer keys, to a cache of its own
         # that keeps nothing.
         _, stock_cache = model.transient_cache(x)[0]

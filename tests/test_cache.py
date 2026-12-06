@@ -433,6 +433,59 @@ class TestCache(unittest.TestCase):
         self.llama(mx.array(tokens(1, 3)), cache=handles)
         self.assertIsNone(cache.allocate_tokens(num_tokens=1)[0].make_mask())
 
+    def test_return_array_and_ragged_sequences_give_arrays(self):
+        # An array where the fast mask would be "causal", but still none for one
+        # token of aligned sequences, which MLA models rely on.
+        cache = self.llama.create_cache()
+        cache.allocate_sequence()
+        handles = cache.allocate_tokens(num_tokens=3)
+        causal = mx.tril(mx.ones((3, 3), dtype=mx.bool_))[None, None]
+        mask = handles[0].make_mask(return_array=True)
+        self.assertTrue(mx.array_equal(mask, causal))
+        self.llama(mx.array(tokens(1, 3)), cache=handles)
+        handles = cache.allocate_tokens(num_tokens=1)
+        self.assertIsNone(handles[0].make_mask(return_array=True))
+
+        # Sequences of 3 and 5 tokens, one more each: their keys, and no more.
+        ragged = self.llama.create_cache()
+        for length in (3, 5):
+            single = self.llama.create_cache()
+            single.allocate_sequence()
+            handles = single.allocate_tokens(num_tokens=length)
+            self.llama(mx.array(tokens(1, length)), cache=handles)
+            ragged.copy_sequence_from(single, sequence=0)
+        mask = ragged.allocate_tokens(num_tokens=1)[0].make_mask()
+        self.assertEqual((mask.dtype, mask.shape[:3]), (mx.bool_, (2, 1, 1)))
+        self.assertEqual(mask.sum(axis=-1).flatten().tolist(), [4, 6])
+
+    def test_windows_use_the_fast_mask_while_they_can(self):
+        # The fast mask until a key falls out of the window of 4.
+        cache = self.llama.create_cache()
+        cache.allocate_sequence()
+        self.assertEqual(cache.allocate_tokens(num_tokens=4)[1].make_mask(), "causal")
+        cache = self.llama.create_cache()
+        cache.allocate_sequence()
+        mask = cache.allocate_tokens(num_tokens=5)[1].make_mask()
+        self.assertEqual(mask.sum(axis=-1).flatten().tolist(), [1, 2, 3, 4, 4])
+
+        # Once the ring wraps, a token attends every row it returns, unless
+        # rollback room keeps rows behind the window.
+        for max_rollback in (0, 2):
+            with self.subTest(max_rollback=max_rollback):
+                token_storage = functools.partial(
+                    DenseTokenStorage, max_rollback=max_rollback
+                )
+                cache = self.llama.create_cache(token_storage=token_storage)
+                cache.allocate_sequence()
+                handles = cache.allocate_tokens(num_tokens=6)
+                self.llama(mx.array(tokens(1, 6)), cache=handles)
+                mask = cache.allocate_tokens(num_tokens=1)[1].make_mask()
+                if max_rollback == 0:
+                    self.assertIsNone(mask)
+                else:
+                    self.assertEqual(mask.shape, (1, 1, 1, 4 + max_rollback))
+                    self.assertEqual(mask.sum().item(), 4)
+
     def test_rollback(self):
         token_storage = functools.partial(DenseTokenStorage, max_rollback=3)
         sequences = Sequences(
@@ -1133,14 +1186,20 @@ class TestCache(unittest.TestCase):
         *,
         window: int | None,
         num_sinks: int,
+        layer_window: int | None = None,
         atol: float = 1e-5,
     ) -> None:
-        """Forwards, rollbacks and a copy on two sequences of one layer, checking
-        each forward's attention against ``reference_attention``."""
+        """Forwards, rollbacks and a copy on two sequences of one layer with
+        ``layer_window``, checking each forward's attention against
+        ``reference_attention`` with ``window`` and ``num_sinks``."""
 
         def one_layer() -> ModelCache:
             layer = KVCache(
-                num_heads=1, key_dim=32, dtype=mx.float32, token_storage=token_storage
+                num_heads=1,
+                key_dim=32,
+                dtype=mx.float32,
+                window=layer_window,
+                token_storage=token_storage,
             )
             return ModelCache([layer])
 
@@ -1201,6 +1260,25 @@ class TestCache(unittest.TestCase):
             with self.subTest(max_kv_size=max_kv_size, num_sinks=num_sinks):
                 self.check_attention(
                     token_storage, window=max_kv_size - num_sinks, num_sinks=num_sinks
+                )
+
+    def test_windowed_caches_attend_within_their_window(self):
+        # A layer's own window; one a smaller cap tightens, keeping sinks; and
+        # one a cap at least as large leaves as it is, without sinks.
+        cases = (
+            (4, {}, 4, 0),
+            (6, {"max_kv_size": 4, "num_sinks": 1}, 3, 1),
+            (4, {"max_kv_size": 4, "num_sinks": 1}, 4, 0),
+            (3, {"max_kv_size": 8, "num_sinks": 2}, 3, 0),
+        )
+        for layer_window, cap, window, num_sinks in cases:
+            token_storage = functools.partial(DenseTokenStorage, max_rollback=2, **cap)
+            with self.subTest(layer_window=layer_window, **cap):
+                self.check_attention(
+                    token_storage,
+                    window=window,
+                    num_sinks=num_sinks,
+                    layer_window=layer_window,
                 )
 
     def test_encoding_policy(self):

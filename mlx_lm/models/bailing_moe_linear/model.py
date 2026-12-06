@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.bailing_moe_linear import checkpoint
 from mlx_lm.models.bailing_moe_linear.config import ModelArgs
 from mlx_lm.models.bailing_moe_linear.layers import DecoderLayer
@@ -29,7 +28,7 @@ class LanguageModel(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.word_embeddings(inputs)
 
-        attn_mask = create_attention_mask(h, cache[self.attn_idx])
+        attn_mask = cache[self.attn_idx].make_mask()
 
         for layer, c in zip(self.layers, cache):
             h = layer(h, mask=attn_mask, cache=c)

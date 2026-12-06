@@ -3,7 +3,6 @@
 import mlx.core as mx
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.phixtral import checkpoint
 from mlx_lm.models.phixtral.config import ModelArgs
@@ -32,7 +31,7 @@ class Model(BaseModel):
     ) -> mx.array:
         if cache is None:
             cache = self.transient_cache(inputs)
-        mask = create_attention_mask(inputs, cache[0])
+        mask = cache[0].make_mask()
         y = self.transformer(inputs, mask=mask, cache=cache)
         return self.lm_head(y)
 

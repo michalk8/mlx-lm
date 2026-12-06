@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.mimo_v2_flash import checkpoint
 from mlx_lm.models.mimo_v2_flash.config import ModelArgs
@@ -36,8 +35,8 @@ class LanguageModel(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
-        full_mask = create_attention_mask(inputs, cache[self.ga_idx])
-        swa_mask = create_attention_mask(inputs, cache[self.swa_idx])
+        full_mask = cache[self.ga_idx].make_mask()
+        swa_mask = cache[self.swa_idx].make_mask()
 
         for l, c in zip(self.layers, cache):
             mask = swa_mask if l.is_sliding_window else full_mask

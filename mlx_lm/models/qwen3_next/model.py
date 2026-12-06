@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.layers.distributed import PipelineMixin
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.qwen3_next import checkpoint
@@ -33,7 +32,7 @@ class Qwen3NextModel(PipelineMixin, nn.Module):
 
         fa_mask = None
         if self.fa_idx is not None:
-            fa_mask = create_attention_mask(hidden_states, cache[self.fa_idx])
+            fa_mask = cache[self.fa_idx].make_mask()
 
         hidden_states = self.pipeline_receive(hidden_states)
 

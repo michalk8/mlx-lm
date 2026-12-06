@@ -4,7 +4,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.exaone4.config import ModelArgs
 from mlx_lm.models.exaone4.layers import TransformerBlock
@@ -43,9 +42,9 @@ class ExaoneModel(nn.Module):
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
-        global_mask = create_attention_mask(h, cache[self.full_idx])
+        global_mask = cache[self.full_idx].make_mask()
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(h, cache[self.swa_idx])
+            swa_mask = cache[self.swa_idx].make_mask()
         else:
             swa_mask = None
 

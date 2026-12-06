@@ -7,7 +7,6 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm.cache import ModelCacheHandle
-from mlx_lm.layers.attention import create_attention_mask
 from mlx_lm.models.base import BaseModel
 from mlx_lm.models.gear import checkpoint
 from mlx_lm.models.gear.config import ModelArgs
@@ -49,15 +48,9 @@ class GearModel(nn.Module):
         else:
             h = self.embed_tokens(inputs) * self.embed_scale
 
-        full_mask = (
-            create_attention_mask(h, cache[self.fa_idx])
-            if self.fa_idx is not None
-            else None
-        )
+        full_mask = cache[self.fa_idx].make_mask() if self.fa_idx is not None else None
         sliding_mask = (
-            create_attention_mask(h, cache[self.swa_idx])
-            if self.swa_idx is not None
-            else None
+            cache[self.swa_idx].make_mask() if self.swa_idx is not None else None
         )
 
         for layer, c in zip(self.layers, cache):

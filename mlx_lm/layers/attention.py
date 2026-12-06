@@ -97,16 +97,14 @@ def create_causal_mask(N: int, window_size: int | None = None) -> mx.array:
     return mask
 
 
-def create_attention_mask(
-    h, cache=None, window_size: Optional[int] = None, return_array: bool = False
-):
-    N = h.shape[1]
+def create_attention_mask(h, cache=None, *, return_array: bool = False):
     if cache is not None:
-        return cache.make_mask(N, return_array=return_array, window_size=window_size)
+        return cache.make_mask(return_array=return_array)
+    N = h.shape[1]
     if N == 1:
         return None
-    if return_array or (window_size and N > window_size):
-        return create_causal_mask(N, window_size=window_size)
+    if return_array:
+        return create_causal_mask(N)
     return "causal"
 
 

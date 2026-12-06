@@ -32,15 +32,12 @@ class LanguageModel(nn.Module):
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.layernorm_epsilon)
         self.swa_idx = config.hybrid_layer_pattern.index(1)
         self.ga_idx = config.hybrid_layer_pattern.index(0)
-        self.sliding_window_size = config.sliding_window_size
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
         full_mask = create_attention_mask(inputs, cache[self.ga_idx])
-        swa_mask = create_attention_mask(
-            inputs, cache[self.swa_idx], window_size=self.sliding_window_size
-        )
+        swa_mask = create_attention_mask(inputs, cache[self.swa_idx])
 
         for l, c in zip(self.layers, cache):
             mask = swa_mask if l.is_sliding_window else full_mask

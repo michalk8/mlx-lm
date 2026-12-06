@@ -51,9 +51,7 @@ class FlintModel(nn.Module):
         if self.fa_idx is not None:
             fa_mask = create_attention_mask(h, cache[self.fa_idx])
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.args.sliding_window
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
 
         for layer, c in zip(self.layers, cache, strict=True):
             mask = swa_mask if layer.use_sliding else fa_mask

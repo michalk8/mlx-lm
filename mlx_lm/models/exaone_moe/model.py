@@ -36,8 +36,6 @@ class ExaoneMoEModel(nn.Module):
             if not layer.is_sliding_window and self.ga_idx is None:
                 self.ga_idx = i
 
-        self.window_size = args.sliding_window
-
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
 
@@ -46,9 +44,7 @@ class ExaoneMoEModel(nn.Module):
             global_mask = create_attention_mask(h, cache[self.ga_idx])
         swa_mask = None
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.window_size
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
 
         for layer, c in zip(self.layers, cache):
             mask = swa_mask if layer.is_sliding_window else global_mask

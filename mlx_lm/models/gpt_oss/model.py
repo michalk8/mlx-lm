@@ -32,7 +32,6 @@ class GptOssMoeModel(nn.Module):
             TransformerBlock(args, layer_type=layer_type)
             for layer_type in self.layer_types
         ]
-        self.window_size = args.sliding_window
         self.swa_idx = self.layer_types.index("sliding_attention")
         self.ga_idx = self.layer_types.index("full_attention")
 
@@ -49,9 +48,7 @@ class GptOssMoeModel(nn.Module):
             x = self.embed_tokens(inputs)
 
         full_mask = create_attention_mask(x, cache[self.ga_idx])
-        swa_mask = create_attention_mask(
-            x, cache[self.swa_idx], window_size=self.window_size
-        )
+        swa_mask = create_attention_mask(x, cache[self.swa_idx])
 
         for layer, c, layer_type in zip(self.layers, cache, self.layer_types):
             mask = full_mask if layer_type == "full_attention" else swa_mask

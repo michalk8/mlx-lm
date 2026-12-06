@@ -25,7 +25,6 @@ class MuseGlimmerTextModel(nn.Module):
         self.embed_eps = args.rms_norm_eps
         self.layers = [DecoderLayer(args, i) for i in range(args.num_hidden_layers)]
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
-        self.window = args.sliding_window
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
         h = self.embed_tokens(inputs)
@@ -42,10 +41,7 @@ class MuseGlimmerTextModel(nn.Module):
         for layer, c in zip(self.layers, cache):
             t = layer.self_attn.layer_type
             if t not in made:
-                if t == "sliding_attention":
-                    made[t] = create_attention_mask(h, c, window_size=self.window)
-                else:
-                    made[t] = create_attention_mask(h, c)
+                made[t] = create_attention_mask(h, c)
             out.append(made[t])
         return out
 

@@ -21,7 +21,6 @@ class Gemma3TextModel(nn.Module):
     def __init__(self, args: ModelArgs):
         super().__init__()
         self.args = args
-        self.window_size = args.sliding_window
         self.sliding_window_pattern = args.sliding_window_pattern
         self.vocab_size = args.vocab_size
         self.num_hidden_layers = args.num_hidden_layers
@@ -49,11 +48,7 @@ class Gemma3TextModel(nn.Module):
         global_mask = create_attention_mask(h, cache[self.sliding_window_pattern - 1])
 
         if self.sliding_window_pattern > 1:
-            sliding_window_mask = create_attention_mask(
-                h,
-                cache[0],
-                window_size=self.window_size,
-            )
+            sliding_window_mask = create_attention_mask(h, cache[0])
         else:
             sliding_window_mask = None
         for i, (layer, c) in enumerate(zip(self.layers, cache)):

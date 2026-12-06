@@ -38,7 +38,6 @@ class ExaoneModel(nn.Module):
             self.swa_idx = None
             self.full_idx = 0
 
-        self.window_size = args.sliding_window
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
@@ -46,9 +45,7 @@ class ExaoneModel(nn.Module):
 
         global_mask = create_attention_mask(h, cache[self.full_idx])
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.window_size
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
         else:
             swa_mask = None
 

@@ -22,7 +22,6 @@ class CohereModel(nn.Module):
         self.vocab_size = args.vocab_size
         self.num_hidden_layers = args.num_hidden_layers
         assert self.vocab_size > 0
-        self.window_size = args.sliding_window
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [
             TransformerBlock(args=args, layer_idx=i)
@@ -39,7 +38,7 @@ class CohereModel(nn.Module):
         full_mask = create_attention_mask(h, cache[j - 1])
         swa_mask = None
         if j > 1:
-            swa_mask = create_attention_mask(h, cache[0], window_size=self.window_size)
+            swa_mask = create_attention_mask(h, cache[0])
 
         for i, (layer, c) in enumerate(zip(self.layers, cache)):
             is_global = (

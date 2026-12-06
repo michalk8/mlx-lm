@@ -375,7 +375,6 @@ class Griffin(nn.Module):
         self.final_norm = ZeroCenteredRMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
-        self.window_size = config.attention_window_size
         self.swa_idx = block_types.index("attention")
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
@@ -383,9 +382,7 @@ class Griffin(nn.Module):
         if self.scale_by_sqrt_dim:
             x = x * math.sqrt(x.shape[-1])
 
-        mask = create_attention_mask(
-            x, cache[self.swa_idx], window_size=self.window_size
-        )
+        mask = create_attention_mask(x, cache[self.swa_idx])
 
         for i, block in enumerate(self.layers):
             x = block(x, mask=mask, cache=cache[i])

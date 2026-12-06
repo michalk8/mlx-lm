@@ -63,7 +63,6 @@ class Spark2_5Model(nn.Module):
             sliding_mask = create_attention_mask(
                 hidden_states,
                 cache[self._first_sliding],
-                window_size=self.args.sliding_window,
             )
 
         for layer, layer_cache in zip(self.layers, cache):

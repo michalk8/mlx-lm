@@ -18,8 +18,6 @@ __all__ = [
 class Olmo3Model(nn.Module):
     def __init__(self, args: ModelArgs):
         super().__init__()
-        self.sliding_window = args.sliding_window
-
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [
             Olmo3DecoderLayer(args=args, layer_idx=i)
@@ -35,9 +33,7 @@ class Olmo3Model(nn.Module):
         h = self.embed_tokens(inputs)
 
         full_mask = create_attention_mask(h, cache[self.ga_idx])
-        sliding_window_mask = create_attention_mask(
-            h, cache[self.swa_idx], window_size=self.sliding_window
-        )
+        sliding_window_mask = create_attention_mask(h, cache[self.swa_idx])
 
         for layer, c, layer_type in zip(self.layers, cache, self.layer_types):
             mask = full_mask if layer_type == "full_attention" else sliding_window_mask

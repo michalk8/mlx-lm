@@ -26,7 +26,6 @@ class BaichuanModel(nn.Module):
         self.layers = [DecoderLayer(config, i) for i in range(config.num_hidden_layers)]
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
-        self.sliding_window = config.sliding_window
         self.first_swa_idx = None
         if config.sliding_window_layers:
             self.first_swa_idx = config.sliding_window_layers[0]
@@ -53,7 +52,7 @@ class BaichuanModel(nn.Module):
             c_swa = cache[self.first_swa_idx][1]
 
         global_mask = create_attention_mask(x, c_global)
-        swa_mask = create_attention_mask(x, c_swa, window_size=self.sliding_window)
+        swa_mask = create_attention_mask(x, c_swa)
 
         for l, (layer, c) in enumerate(zip(self.layers, cache)):
             mask = swa_mask if l in self.swa_layers else global_mask

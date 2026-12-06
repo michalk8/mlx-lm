@@ -25,7 +25,6 @@ class AfmoeModel(nn.Module):
         self.vocab_size = args.vocab_size
         self.num_hidden_layers = args.num_hidden_layers
         self.layer_types = args.layer_types
-        self.sliding_window = args.sliding_window
         self.mup_enabled = args.mup_enabled
         self.hidden_size = args.hidden_size
 
@@ -54,9 +53,7 @@ class AfmoeModel(nn.Module):
         fa_mask = create_attention_mask(h, cache[self.fa_idx])
         swa_mask = None
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.sliding_window
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
 
         for layer, c in zip(self.layers, cache):
             mask = swa_mask if layer.use_sliding else fa_mask

@@ -275,7 +275,6 @@ class Plamo3Decoder(nn.Module):
     def __init__(self, config: ModelArgs) -> None:
         super().__init__()
         self.config = config
-        self.window_size = config.attention_window_size
         self.layers = [
             Plamo3DecoderLayer(config, layer_idx=i)
             for i in range(config.num_hidden_layers)
@@ -292,11 +291,7 @@ class Plamo3Decoder(nn.Module):
         full_mask = create_attention_mask(x, cache[self.full_idx])
         sliding_window_mask = None
         if self.swa_idx is not None:
-            sliding_window_mask = create_attention_mask(
-                x,
-                cache[self.swa_idx],
-                window_size=self.window_size,
-            )
+            sliding_window_mask = create_attention_mask(x, cache[self.swa_idx])
 
         for layer, c in zip(self.layers, cache):
             mask = full_mask if layer.full_attn else sliding_window_mask

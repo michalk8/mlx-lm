@@ -84,7 +84,6 @@ class LanguageModel(nn.Module):
 
         self.first_sliding_idx = config.layer_types.index("sliding_attention")
         self.first_full_idx = config.layer_types.index("full_attention")
-        self.sliding_window = config.sliding_window
 
         concrete_layers = config.layer_types[: self.first_kv_shared_layer_idx]
         shared_full_idx = (
@@ -128,7 +127,6 @@ class LanguageModel(nn.Module):
         sliding_window_mask = create_attention_mask(
             h,
             cache[self.first_sliding_idx],
-            window_size=self.sliding_window,
         )
         h0 = h
 

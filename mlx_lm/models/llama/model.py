@@ -27,7 +27,6 @@ class LlamaModel(nn.Module):
         self.vocab_size = args.vocab_size
         self.num_hidden_layers = args.num_hidden_layers
         self.layer_types = args.layer_types
-        self.sliding_window = args.sliding_window
         assert self.vocab_size > 0
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [
@@ -56,9 +55,7 @@ class LlamaModel(nn.Module):
 
         fa_mask = create_attention_mask(h, cache[self.fa_idx])
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.sliding_window
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
 
         for layer, cache in zip(self.layers, cache):
             mask = swa_mask if layer.use_sliding else fa_mask

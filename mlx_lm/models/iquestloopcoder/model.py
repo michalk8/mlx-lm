@@ -49,9 +49,7 @@ class IQuestLoopCoderModel(nn.Module):
         h = self.embed_tokens(inputs)
 
         mask = create_attention_mask(h, cache[0])
-        window_mask = create_attention_mask(
-            h, cache[len(self.layers)], window_size=self.loop_window_size
-        )
+        window_mask = create_attention_mask(h, cache[len(self.layers)])
 
         # The first loop's keys and values, with the handle that holds them.
         loop1_kv = []

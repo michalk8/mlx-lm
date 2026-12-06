@@ -32,7 +32,6 @@ class Gemma4TextModel(nn.Module):
         super().__init__()
         self.config = config
         self.vocab_size = config.vocab_size
-        self.window_size = config.sliding_window
         self.sliding_window_pattern = config.sliding_window_pattern
         self.num_hidden_layers = config.num_hidden_layers
 
@@ -193,13 +192,7 @@ class Gemma4TextModel(nn.Module):
         masks = []
         for l, prev_idx in zip(self.layers, self.previous_kvs):
             if l.layer_type not in mask:
-                c = cache[prev_idx]
-                if l.layer_type == "full_attention":
-                    mask["full_attention"] = create_attention_mask(h, c)
-                elif l.layer_type == "sliding_attention":
-                    mask["sliding_attention"] = create_attention_mask(
-                        h, c, window_size=self.window_size
-                    )
+                mask[l.layer_type] = create_attention_mask(h, cache[prev_idx])
             masks.append(mask[l.layer_type])
         return masks
 

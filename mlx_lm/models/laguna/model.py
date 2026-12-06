@@ -21,7 +21,6 @@ class LagunaModel(nn.Module):
         super().__init__()
         self.args = args
         self.vocab_size = args.vocab_size
-        self.sliding_window = args.sliding_window
         self.layer_types = args.layer_types
         assert self.vocab_size > 0
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
@@ -52,9 +51,7 @@ class LagunaModel(nn.Module):
         fa_mask = create_attention_mask(h, cache[self.fa_idx])
         swa_mask = fa_mask
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.sliding_window
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
 
         for layer, c in zip(self.layers, cache):
             mask = swa_mask if layer.use_sliding else fa_mask

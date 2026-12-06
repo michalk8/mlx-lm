@@ -56,7 +56,6 @@ class LanguageModel(PipelineMixin, nn.Module):
         self.vocab_size = args.vocab_size
         self.num_hidden_layers = args.num_hidden_layers
         self.layer_types = args.layer_types
-        self.sliding_window = args.sliding_window
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [
             TransformerBlock(args=args, use_sliding=layer_type == "sliding_attention")
@@ -88,9 +87,7 @@ class LanguageModel(PipelineMixin, nn.Module):
         if self.fa_idx is not None:
             fa_mask = create_attention_mask(h, cache[self.fa_idx])
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.sliding_window
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
 
         attn_scale = get_llama_4_attn_scale(
             inputs.shape[1],

@@ -51,9 +51,7 @@ class MellumModel(nn.Module):
 
         full_mask = create_attention_mask(h, cache[self._first_full])
         if self._first_sliding is not None:
-            sliding_mask = create_attention_mask(
-                h, cache[self._first_sliding], window_size=self.args.sliding_window
-            )
+            sliding_mask = create_attention_mask(h, cache[self._first_sliding])
         else:
             sliding_mask = None
 

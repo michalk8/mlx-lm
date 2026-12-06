@@ -26,7 +26,6 @@ class GearModel(nn.Module):
         self.vocab_size = args.vocab_size
         self.num_hidden_layers = args.num_hidden_layers
         self.layer_types = args.layer_types
-        self.sliding_window = args.sliding_window
         self.embed_scale = math.sqrt(args.hidden_size)
 
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
@@ -56,9 +55,7 @@ class GearModel(nn.Module):
             else None
         )
         sliding_mask = (
-            create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.sliding_window
-            )
+            create_attention_mask(h, cache[self.swa_idx])
             if self.swa_idx is not None
             else None
         )

@@ -428,10 +428,10 @@ class TestCache(unittest.TestCase):
         cache = self.llama.create_cache()
         cache.allocate_sequence()
         handles = cache.allocate_tokens(num_tokens=3)
-        self.assertEqual(handles[0].make_mask(3), "causal")
-        self.assertEqual(handles[1].make_mask(3, window_size=4), "causal")
+        self.assertEqual(handles[0].make_mask(), "causal")
+        self.assertEqual(handles[1].make_mask(), "causal")
         self.llama(mx.array(tokens(1, 3)), cache=handles)
-        self.assertIsNone(cache.allocate_tokens(num_tokens=1)[0].make_mask(1))
+        self.assertIsNone(cache.allocate_tokens(num_tokens=1)[0].make_mask())
 
     def test_rollback(self):
         token_storage = functools.partial(DenseTokenStorage, max_rollback=3)
@@ -835,10 +835,6 @@ class TestCache(unittest.TestCase):
         handles = cache.allocate_tokens(num_tokens=2)
         self.assertIsInstance(handles[0], KVCacheHandle)
         with self.assertRaises(ValueError):
-            handles[0].make_mask(3)  # the forward adds 2 tokens
-        with self.assertRaises(ValueError):
-            handles[1].make_mask(2, window_size=8)  # the model and cache disagree
-        with self.assertRaises(ValueError):
             handles[0].keys_and_values()  # nothing written yet
 
         with self.assertRaises(ValueError):
@@ -1176,7 +1172,7 @@ class TestCache(unittest.TestCase):
             keys = mx.random.normal((2, 1, step, 32))
             values = mx.random.normal((2, 1, step, 32))
             stored = handle.update_and_fetch(keys, values)
-            mask = handle.make_mask(step)
+            mask = handle.make_mask()
             output = handle.attention(queries, *stored, scale=1.0, mask=mask)
             for i in range(2):
                 history[i] = (

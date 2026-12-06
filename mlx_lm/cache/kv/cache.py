@@ -18,13 +18,12 @@ __all__ = [
 
 class TokenCacheHandle(LayerCacheHandle):
     """A forward's view of a token storage: ``num_tokens`` tokens added to
-    sequences of ``starts`` tokens, in a layer with ``window``."""
+    sequences of ``starts`` tokens."""
 
     def __init__(
         self,
         storage: TokenStorage,
         *,
-        window: int | None,
         starts: tuple[int, ...],
         num_tokens: int,
         offset: mx.array,
@@ -32,7 +31,6 @@ class TokenCacheHandle(LayerCacheHandle):
     ):
         super().__init__()
         self._storage = storage
-        self._window = window
         self._starts = starts
         self._num_tokens = num_tokens
         self._offset = offset
@@ -40,22 +38,7 @@ class TokenCacheHandle(LayerCacheHandle):
         # What the forward wrote, and the encoding it was stored in.
         self._write_result: tuple[dict[str, Encoded], Encoding] | None = None
 
-    def make_mask(
-        self,
-        num_queries: int,
-        *,
-        return_array: bool = False,
-        window_size: int | None = None,
-    ) -> Mask | None:
-        if num_queries != self._num_tokens:
-            raise ValueError(
-                f"The forward adds {self._num_tokens} tokens, not {num_queries}."
-            )
-        if window_size is not None and window_size != self._window:
-            raise ValueError(
-                f"The model's window is {window_size}, the cache's {self._window}."
-            )
-
+    def make_mask(self, *, return_array: bool = False) -> Mask | None:
         return self._storage.mask(
             starts=self._starts,
             num_tokens=self._num_tokens,
@@ -105,10 +88,8 @@ class TokenCache(LayerCache):
 
     _handle_class: type[TokenCacheHandle]
 
-    def __init__(self, *, window: int | None, storage: TokenStorage):
+    def __init__(self, *, storage: TokenStorage):
         super().__init__()
-        # The layer's window; a cap may make the storage's smaller.
-        self._window = window
         self._storage = storage
 
     def handle(
@@ -121,7 +102,6 @@ class TokenCache(LayerCache):
     ) -> TokenCacheHandle:
         return self._handle_class(
             self._storage,
-            window=self._window,
             starts=starts,
             num_tokens=num_tokens,
             offset=offset,
@@ -193,7 +173,7 @@ class KVCache(TokenCache):
             window=window,
             token_storage=token_storage,
         )
-        super().__init__(window=window, storage=storage)
+        super().__init__(storage=storage)
 
 
 class RawKVCacheHandle(TokenCacheHandle):
@@ -243,7 +223,7 @@ class RawKVCache(TokenCache):
                 f"written; it takes no encoding policy, not {policy}."
             )
 
-        super().__init__(window=window, storage=storage)
+        super().__init__(storage=storage)
 
 
 class KeyCacheHandle(TokenCacheHandle):
@@ -316,7 +296,7 @@ class KeyCache(TokenCache):
                 "A KeyCache's readers take its key columns as positions; it can't "
                 "keep a max_kv_size cap."
             )
-        super().__init__(window=None, storage=storage)
+        super().__init__(storage=storage)
 
 
 def _keys_and_values_storage(

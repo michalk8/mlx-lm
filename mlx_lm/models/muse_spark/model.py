@@ -33,7 +33,6 @@ class MuseSparkTextModel(PipelineMixin, nn.Module):
     def __init__(self, args: TextArgs):
         super().__init__()
         self.args = args
-        self.sliding_window = args.sliding_window
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [
             TransformerBlock(
@@ -60,9 +59,7 @@ class MuseSparkTextModel(PipelineMixin, nn.Module):
 
         fa_mask = create_attention_mask(h, cache[self.fa_idx])
         if self.swa_idx is not None:
-            swa_mask = create_attention_mask(
-                h, cache[self.swa_idx], window_size=self.sliding_window
-            )
+            swa_mask = create_attention_mask(h, cache[self.swa_idx])
 
         rank, size = self.pipeline_rank, self.pipeline_size
         attn_input = None

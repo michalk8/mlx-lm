@@ -142,9 +142,9 @@ class TestMuseSpark(unittest.TestCase):
             [window, window, window, full, window, full],
         )
 
-    def test_left_padding(self):
+    def test_uneven_lengths(self):
         # Its prompts fit in the sliding window.
-        test_models.TestModels.left_padding_test_runner(self, create_model())
+        test_models.TestModels.uneven_lengths_test_runner(self, create_model())
 
     def test_cached_matches_forward(self):
         model = create_model()

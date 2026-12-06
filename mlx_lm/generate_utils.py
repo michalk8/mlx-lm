@@ -8,7 +8,7 @@ __all__ = ["BatchStats"]
 @dataclass(kw_only=True, repr=True)
 class BatchStats:
     """
-    What batch generation did over an interval.
+    What one batch_generate call did.
 
     ``prompt_time``, ``decode_time`` and ``overhead_time`` partition
     ``wall_time``.
@@ -21,9 +21,9 @@ class BatchStats:
             emits a token per decoding sequence, so this is at most
             ``generation_tokens``.
         decode_time (float): The time in seconds spent in the decode step.
-        wall_time (float): The duration of the interval.
-        peak_memory (float): The process-wide peak memory in GB over the
-            interval.
+        wall_time (float): The duration of the call in seconds.
+        peak_memory (float): The process-wide peak memory in GB so far, read
+            when the call ends.
     """
 
     prompt_tokens: int = 0
@@ -64,5 +64,5 @@ class BatchStats:
 
     @property
     def overhead_time(self) -> float:
-        """Interval time spent neither decoding nor processing prompts."""
+        """Time spent neither decoding nor processing prompts."""
         return max(0.0, self.wall_time - self.prompt_time - self.decode_time)

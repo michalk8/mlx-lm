@@ -180,7 +180,6 @@ class TextModel(PipelineMixin, nn.Module):
             streams, pre_mix = layer(
                 streams,
                 pre_mix=pre_mix,
-                start_pos=start_pos,
                 window_idx=window_idx,
                 cache=layer_cache,
                 shared=shared,

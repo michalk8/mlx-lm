@@ -41,7 +41,7 @@ class DynamicNTKAlphaRoPE(nn.Module):
         base = base * scaling_alpha ** (dims / (dims - 2))
         self._freqs = base ** (mx.arange(0, self.dims, 2) / self.dims)
 
-    def __call__(self, x, offset: int = 0):
+    def __call__(self, x: mx.array, offset: int | mx.array = 0) -> mx.array:
         return mx.fast.rope(
             x,
             self.dims,

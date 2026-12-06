@@ -116,7 +116,7 @@ class DeepseekV2YarnRotaryEmbedding(nn.Module):
             freq_inter * freq_mask + freq_extra * (1 - freq_mask)
         )
 
-    def __call__(self, x, offset=0):
+    def __call__(self, x: mx.array, offset: int | mx.array = 0) -> mx.array:
         if self.mscale != 1.0:
             x = self.mscale * x
         return mx.fast.rope(

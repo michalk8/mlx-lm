@@ -67,7 +67,7 @@ class SuScaledRoPE(nn.Module):
         factor = max_position_embeddings / original_max_position_embeddings
         self._scale = long_mscale or (1.0 if factor <= 1.0 else default_scale(factor))
 
-    def __call__(self, x, offset: Union[int, mx.array] = 0):
+    def __call__(self, x: mx.array, offset: int | mx.array = 0) -> mx.array:
         return mx.fast.rope(
             x.at[..., : self.dim].multiply(self._scale),
             self.dim,
@@ -121,7 +121,7 @@ class Llama3RoPE(nn.Module):
             f"max_position_embeddings={self.max_position_embeddings}"
         )
 
-    def __call__(self, x, offset: int = 0):
+    def __call__(self, x: mx.array, offset: int | mx.array = 0) -> mx.array:
         return mx.fast.rope(
             x,
             self.dims,
@@ -192,7 +192,13 @@ class YarnRoPE(nn.Module):
         self.dims = dims
         self.traditional = traditional
 
-    def __call__(self, x, offset=0, scale=1.0, inverse=False):
+    def __call__(
+        self,
+        x: mx.array,
+        offset: int | mx.array = 0,
+        scale: float = 1.0,
+        inverse: bool = False,
+    ) -> mx.array:
         if self.mscale != 1.0:
             input_scale = 1.0 / self.mscale if inverse else self.mscale
             x = x.at[..., : self.dims].multiply(input_scale)
@@ -232,7 +238,7 @@ class ProportionalRoPE(nn.Module):
             ]
         )
 
-    def __call__(self, x, offset=0):
+    def __call__(self, x: mx.array, offset: int | mx.array = 0) -> mx.array:
         return mx.fast.rope(
             x,
             self.dims,

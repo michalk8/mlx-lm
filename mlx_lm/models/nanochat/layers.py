@@ -22,7 +22,12 @@ def rms_norm(x):
     return mx.fast.rms_norm(x, None, 1e-5)
 
 
-def apply_rotary_emb(x, offset, base=10000.0, freqs=None):
+def apply_rotary_emb(
+    x: mx.array,
+    offset: int | mx.array,
+    base: float = 10000.0,
+    freqs: mx.array | None = None,
+) -> mx.array:
     """Apply RoPE with blocked layout.
 
 

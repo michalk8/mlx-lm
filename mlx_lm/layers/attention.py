@@ -87,15 +87,10 @@ def quantized_scaled_dot_product_attention(
     return out
 
 
-def create_causal_mask(
-    N: int,
-    offset: int = 0,
-    window_size: Optional[int] = None,
-):
-    rinds = mx.arange(offset + N)
-    linds = mx.arange(offset, offset + N) if offset else rinds
-    linds = linds[:, None]
-    rinds = rinds[None]
+def create_causal_mask(N: int, window_size: int | None = None) -> mx.array:
+    positions = mx.arange(N)
+    linds = positions[:, None]
+    rinds = positions[None]
     mask = linds >= rinds
     if window_size is not None:
         mask = mask & (linds < rinds + window_size)

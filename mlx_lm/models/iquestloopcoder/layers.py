@@ -1,7 +1,6 @@
 # Copyright © 2026 Apple Inc.
 
 from functools import partial
-from typing import Tuple
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -61,15 +60,15 @@ class Attention(nn.Module):
         )
 
     def get_qkv(
-        self, x: mx.array, offset: int = 0
-    ) -> Tuple[mx.array, mx.array, mx.array]:
+        self, x: mx.array, *, cache: KVCacheHandle
+    ) -> tuple[mx.array, mx.array, mx.array]:
         B, L, _ = x.shape
         queries = self.q_proj(x).reshape(B, L, self.n_heads, -1).transpose(0, 2, 1, 3)
         keys = self.k_proj(x).reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
         values = self.v_proj(x).reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
 
-        queries = self.rope(queries, offset=offset)
-        keys = self.rope(keys, offset=offset)
+        queries = self.rope(queries, offset=cache.offset)
+        keys = self.rope(keys, offset=cache.offset)
 
         return queries, keys, values
 

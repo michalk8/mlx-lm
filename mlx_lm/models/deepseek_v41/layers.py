@@ -88,12 +88,12 @@ class Compressor(nn.Module):
         self.kv_norm = nn.RMSNorm(args.head_dim, eps=args.rms_norm_eps)
 
     def __call__(
-        self, x: mx.array, *, start_pos: int, cache: CompressedCacheHandle
+        self, x: mx.array, *, cache: CompressedCacheHandle
     ) -> tuple[Optional[mx.array], int]:
         """Pool each full group of ratio tokens into one latent. Return the
         latents, or None if no group is full, and the index of the first one."""
         if self.ratio == 1:
-            return self.kv_norm(self.kv_proj(x)), start_pos
+            return self.kv_norm(self.kv_proj(x)), cache.offset
 
         h = x.astype(mx.float32)
         pending_kv, pending_gate = cache.open_group
@@ -106,7 +106,7 @@ class Compressor(nn.Module):
         )
         # A group takes the position of its first token, and the RoPE scale
         # multiplies the offset by the ratio, so return the group index.
-        first = (start_pos - pending) // self.ratio
+        first = (cache.offset - pending) // self.ratio
         if full == 0:
             return None, first
         batch, _, dim = kv.shape
@@ -342,12 +342,12 @@ class Attention(nn.Module):
         self,
         x: mx.array,
         *,
-        start_pos: int,
         window_idx: mx.array,
         cache: CompressedCacheHandle,
         shared: dict[str, Optional[mx.array]],
     ) -> mx.array:
         batch, length, _ = x.shape
+        start_pos = cache.offset
         q_residual = self.q_a_norm(self.q_a_proj(x))
         q = self.q_b_proj(q_residual).reshape(
             batch, length, self.num_heads, self.head_dim
@@ -361,7 +361,7 @@ class Attention(nn.Module):
         indices = [window_idx]
         if self.ratio:
             if self.is_kv_source:
-                self._compress(x, start_pos=start_pos, cache=cache, shared=shared)
+                self._compress(x, cache=cache, shared=shared)
             if self.is_index_source:
                 topk, candidates = self.indexer(
                     x,
@@ -394,12 +394,11 @@ class Attention(nn.Module):
         self,
         x: mx.array,
         *,
-        start_pos: int,
         cache: CompressedCacheHandle,
         shared: dict[str, Optional[mx.array]],
     ) -> None:
         """Add the new compressed KV and index keys to the cache, and share them."""
-        latent, first = self.compressor(x, start_pos=start_pos, cache=cache)
+        latent, first = self.compressor(x, cache=cache)
         if latent is not None:
             kv = _apply_rope(
                 latent,
@@ -577,16 +576,13 @@ class DecoderLayer(nn.Module):
         streams: mx.array,
         pre_mix: mx.array,
         *,
-        start_pos: int,
         window_idx: mx.array,
         cache: CompressedCacheHandle,
         shared: dict[str, Optional[mx.array]],
     ) -> tuple[mx.array, mx.array]:
         attn_pre, attn_post, attn_comb = self.attn_hc(streams)
         h = self.input_layernorm(collapse(streams, pre_mix))
-        h = self.self_attn(
-            h, start_pos=start_pos, window_idx=window_idx, cache=cache, shared=shared
-        )
+        h = self.self_attn(h, window_idx=window_idx, cache=cache, shared=shared)
         streams = _expand(h, streams, attn_post, attn_comb)
 
         ffn_pre, ffn_post, ffn_comb = self.ffn_hc(streams)

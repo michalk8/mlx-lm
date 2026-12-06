@@ -156,7 +156,7 @@ def log_request(body: pydantic.BaseModel) -> None:
 def event_stream(
     events: AsyncIterator[str], *, keepalive_event: str, keepalive: float
 ) -> responses.StreamingResponse:
-    """Server-sent events that no cache may store, as in mlx_lm.server."""
+    """Server-sent events that no cache may store."""
     headers = {"cache-control": "no-cache"}
     return responses.StreamingResponse(
         _with_keepalive(events, keepalive_event=keepalive_event, keepalive=keepalive),

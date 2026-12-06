@@ -26,20 +26,8 @@ from mlx_lm.models import model_package
 
 class TestModels(unittest.TestCase):
     def test_mask_with_window(self):
-        mask = create_causal_mask(5, 0, window_size=3)
+        mask = create_causal_mask(5, window_size=3)
         expected_sums = mx.array([1, 2, 3, 3, 3])
-        sums = mask.sum(axis=1)
-        self.assertTrue(mx.array_equal(sums, expected_sums))
-
-        mask = create_causal_mask(5, 1, window_size=3)
-        self.assertEqual(mask.shape, (5, 6))
-        expected_sums = mx.array([2, 3, 3, 3, 3])
-        sums = mask.sum(axis=1)
-        self.assertTrue(mx.array_equal(sums, expected_sums))
-
-        mask = create_causal_mask(5, 2, window_size=3)
-        self.assertEqual(mask.shape, (5, 7))
-        expected_sums = mx.array([3, 3, 3, 3, 3])
         sums = mask.sum(axis=1)
         self.assertTrue(mx.array_equal(sums, expected_sums))
 
@@ -397,7 +385,7 @@ class TestModels(unittest.TestCase):
         with self.assertRaises(ValueError):
             layer.to_quantized(group_size=32, bits=4, mode="mxfp4", global_scale=True)
 
-    def left_padding_test_runner(self, model):
+    def uneven_lengths_test_runner(self, model):
         # A prompt run on its own must produce the same logits as the same
         # prompt decoded alongside a longer sequence in a batch.
         model.update(tree_map(lambda p: p.astype(mx.float32), model.parameters()))
@@ -2419,7 +2407,7 @@ class TestModels(unittest.TestCase):
         self.model_test_runner(
             model, args.model_type, args.vocab_size, args.num_hidden_layers
         )
-        self.left_padding_test_runner(model)
+        self.uneven_lengths_test_runner(model)
 
     def test_phixtral(self):
         from mlx_lm.models import phixtral
@@ -2436,9 +2424,9 @@ class TestModels(unittest.TestCase):
         )
         model = phixtral.Model(args)
         self.model_test_runner(model, args.model_type, args.num_vocab, args.num_layers)
-        self.left_padding_test_runner(model)
+        self.uneven_lengths_test_runner(model)
 
-    def test_afm7_left_padding(self):
+    def test_afm7_uneven_lengths(self):
         from mlx_lm.models import afm7
 
         args = afm7.ModelArgs(
@@ -2451,8 +2439,8 @@ class TestModels(unittest.TestCase):
             num_kv_heads=4,
         )
         model = afm7.Model(args)
-        # The KV-reuse layers need the owner layer's offset in a padded batch.
-        self.left_padding_test_runner(model)
+        # The KV-reuse layers need the owner layer's offset when lengths differ.
+        self.uneven_lengths_test_runner(model)
 
     def test_mamba(self):
         from mlx_lm.models import mamba
@@ -3216,8 +3204,8 @@ class TestModels(unittest.TestCase):
         )
 
     def test_gemma3n_kv_shared_layers_ignore_chunking(self):
-        # KV-shared layers reuse an earlier layer's cache, which that layer has
-        # already advanced by L, so they must not read its offset for RoPE.
+        # KV-shared layers reuse an earlier layer's keys and values: a prompt in
+        # chunks gives the logits of one forward.
         from mlx_lm.models import gemma3n
 
         args = gemma3n.ModelArgs(
@@ -3588,9 +3576,9 @@ class TestModels(unittest.TestCase):
         dummy = out[..., model._dummy_tokenizer_ids]
         self.assertTrue(mx.all(dummy == -float("inf")).item())
 
-    def test_phi3small_left_padding(self):
+    def test_phi3small_uneven_lengths(self):
         # A shorter row in a batch decodes as it does alone, also past a bounded
-        # cache's wrap: padding gives no NaN (#2037).
+        # cache's wrap (#2037).
         import functools
 
         from tests.tiny_models.full_attention_b import TINY_MODELS
@@ -4044,7 +4032,7 @@ class TestModels(unittest.TestCase):
                 model, args.model_type, args.vocab_size, args.num_hidden_layers
             )
         model.eval()
-        self.left_padding_test_runner(model)
+        self.uneven_lengths_test_runner(model)
 
     def test_flint_sanitize(self):
         from mlx_lm.models import flint
@@ -4154,11 +4142,12 @@ class TestModels(unittest.TestCase):
         sanitized = model.sanitize(weights)
         self.assertNotIn("lm_head.weight", sanitized)
 
-    def test_granitemoehybrid_padded_batch(self):
+    def test_granitemoehybrid_uneven_lengths(self):
         from mlx_lm.generate import generate_step
         from mlx_lm.models import granitemoehybrid
 
-        # Regression for #1908: the SSM update must use cache.lengths.
+        # Regression for #1908: a short sequence decoding next to a long one
+        # keeps its own SSM state.
         mx.random.seed(0)
         args = granitemoehybrid.ModelArgs(
             model_type="granitemoehybrid",
@@ -5784,7 +5773,7 @@ class TestModels(unittest.TestCase):
             same = bool(mx.allclose(model(x), dense(x), atol=1e-5))
             self.assertEqual(same, n <= budget, f"length {n}")
 
-        # A batched cache holds per-row offsets and advances them in place.
+        # Past the budget, a forward with a cache matches one without.
         n = budget * 5
         ids = mx.arange(n)[None] % base["vocab_size"]
         want = model(ids)
@@ -5900,7 +5889,7 @@ class TestModels(unittest.TestCase):
         model = llama4.Model(args)
         model.update(tree_map(lambda p: p.astype(mx.float32), model.parameters()))
 
-        # A sequence several chunks long so the trim path runs repeatedly.
+        # A sequence several chunks long, so the chunked layers' window wraps.
         tokens = mx.array([list(range(1, 13))])
         full = model(tokens)
 
@@ -6296,7 +6285,7 @@ class TestModels(unittest.TestCase):
     def test_spark2_5_chunked_vs_oneshot_prefill(self):
         from mlx_lm.models import spark2_5
 
-        # sliding_window=16 with 40 tokens makes the rotating cache wrap.
+        # sliding_window=16 with 40 tokens makes the windowed cache wrap.
         args = self._spark2_5_args(sliding_window=16)
         model = spark2_5.Model(args)
         model.update(tree_map(lambda p: p.astype(mx.float32), model.parameters()))

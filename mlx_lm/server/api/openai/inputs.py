@@ -77,7 +77,7 @@ def check_completion(body: schema.CompletionRequest) -> None:
 
 def check_model(model: str | None, *, served: str) -> None:
     """Raise a 404 for a model other than the one the server serves."""
-    # A request without a model gets the served one, as in mlx_lm.server.
+    # A request without a model gets the served one.
     if model is not None and model != served:
         message = f"The model {model} does not exist. The server is serving {served}."
         raise http.APIError(404, message, param="model", code="model_not_found")

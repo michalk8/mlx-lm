@@ -1,5 +1,16 @@
 # Copyright © 2026 Apple Inc.
 
+"""
+This is an example of reading a model's reasoning with mlx_lm and the OpenAI
+client.
+
+To run, first start the server:
+
+>>> mlx_lm.server --model mlx-community/Qwen3-4B-Thinking-2507-4bit
+
+Then run this script.
+"""
+
 from openai import OpenAI
 
 client = OpenAI(

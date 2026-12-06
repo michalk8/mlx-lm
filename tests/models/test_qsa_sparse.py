@@ -227,8 +227,8 @@ class TestQSASparse(unittest.TestCase):
         # Attention over the picked keys only matches the masked dense attention: a
         # prompt shorter than a block, decode and chunks across block edges and the
         # budget, with small query and key blocks (the query blocks do not change the
-        # result), then batch decode with left padding. On the CPU, the chunks also
-        # match one call without a cache. (On the GPU, chunks and one call round
+        # result), then batch decode with mismatched lengths. On the CPU, the chunks
+        # also match one call without a cache. (On the GPU, chunks and one call round
         # differently, which can change near ties of the top k.)
         chunks = [(0, 3), (3, 4), (4, 5), (5, 9), (9, 10), (10, 20), (20, 43)]
         chunks += [(43, 44), (44, 45), (45, 46)]
@@ -443,7 +443,7 @@ class TestQSASparse(unittest.TestCase):
                 outs.append(mx.concatenate(out, axis=1))
             self.assertTrue(mx.array_equal(*outs), device)
 
-    def test_padded_rows_match_alone(self):
+    def test_merged_rows_match_alone(self):
         # A fresh row merged next to one with state matches the same row alone. On
         # the GPU, B = 2 and B = 1 round differently, which can change near ties of the
         # top k: there the batch is only compared with the masked path.
@@ -453,7 +453,7 @@ class TestQSASparse(unittest.TestCase):
             dense = model_for(mx.float32, sparse_attention=False)
             a = mx.random.randint(2, 256, (1, 50), key=mx.random.key(3))
             b = mx.random.randint(2, 256, (1, 30), key=mx.random.key(4))
-            # Enough decode steps that blocks of the padded row end in them.
+            # Enough decode steps that blocks of the fresh row end in them.
             steps = mx.random.randint(2, 256, (1, 16), key=mx.random.key(7))
             steps = mx.concatenate([steps, steps])
 
@@ -473,7 +473,7 @@ class TestQSASparse(unittest.TestCase):
                 ]
                 return mx.concatenate(out + decode(sparse, cache, 1), axis=1)
 
-            def left(model):
+            def merged(model):
                 first = model.create_cache()
                 first.allocate_sequence()
                 model(a[:, :25], cache=first.allocate_tokens(num_tokens=25))
@@ -486,8 +486,8 @@ class TestQSASparse(unittest.TestCase):
                 )
                 return mx.concatenate([out[:, -1:]] + decode(model, cache, 2), axis=1)
 
-            out = left(sparse)
-            self.assertTrue(mx.allclose(out, left(dense), atol=1e-4), device)
+            out = merged(sparse)
+            self.assertTrue(mx.allclose(out, merged(dense), atol=1e-4), device)
             if device == mx.cpu:
                 ref = alone(20)
                 self.assertTrue(mx.allclose(out[1:], ref, atol=1e-4))

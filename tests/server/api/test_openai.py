@@ -360,7 +360,7 @@ class TestOpenAI(unittest.IsolatedAsyncioTestCase):
             (choice.message.content, choice.finish_reason), ("Hi. Bye.", "tool_calls")
         )
         arguments = [c.function.arguments for c in choice.message.tool_calls]
-        # Not escaped, as in mlx_lm.server.
+        # Not ASCII-escaped: the arguments keep the "é".
         self.assertEqual(arguments, ['{"a": "\u00e9"}'] * 2)
 
         # With tool_choice "none", the template shows the tools, but a call is text.

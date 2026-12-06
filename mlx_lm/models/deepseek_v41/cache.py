@@ -137,6 +137,8 @@ class CompressedCacheHandle(LayerCacheHandle):
     def __init__(self, storage: CompressedStorage):
         super().__init__()
         self._storage = storage
+        # Read now: update_window advances the sequence's count.
+        self._offset = storage.sequence.offset
 
     def update_window(self, kv: mx.array) -> mx.array:
         """The window the queries attend to: the kept rows, then ``kv``. Keeps
@@ -168,8 +170,8 @@ class CompressedCacheHandle(LayerCacheHandle):
 
     @property
     def offset(self) -> int:
-        """The positions the window has seen."""
-        return self._storage.sequence.offset
+        """The positions the window had seen before this forward."""
+        return self._offset
 
     @property
     def window(self) -> mx.array | None:

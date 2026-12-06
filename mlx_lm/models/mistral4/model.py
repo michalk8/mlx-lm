@@ -49,7 +49,7 @@ class Mistral4Model(DeepseekV3Model, PipelineMixin, nn.Module):
         )
 
         offset = cache[0].offset
-        # "causal" suits prefill; at L == 1 it is None, which decode wants.
+        # Prefill may get "causal"; decode (L == 1) gets None or an array.
         mask = create_attention_mask(h, cache[0])
 
         attn_scale = get_llama_4_attn_scale(

@@ -134,6 +134,7 @@ class TestCLI(unittest.TestCase):
         cases = [
             (["--decode-concurrency", "0"], "decode_concurrency"),
             (["--max-tokens", "0"], "max_tokens"),
+            (["--kv-bits", "7"], "kv_bits"),
             (["--temp", "-1"], "temperature"),
             (["--top-p", "0"], "top_p"),
             (["--port", busy_port], f"127.0.0.1:{busy_port}"),
@@ -181,6 +182,8 @@ class TestCLI(unittest.TestCase):
         argv += ["--temp", "0.5", "--chat-template-args", '{"x": 1}']
         argv += ["--max-tokens", "100", "--prefill-step-size", "64"]
         argv += ["--prompt-cache-size", "3", "--prompt-cache-bytes", "1GB"]
+        argv += ["--kv-bits", "4", "--kv-group-size", "32"]
+        argv += ["--quantized-kv-start", "0"]
         argv += ["--cache-limit", "2GB", "--chat-template", "T"]
         argv += ["--tool-parser", "json_tools", "--port", "9000"]
         argv += ["--allowed-origins", "http://a, http://b"]
@@ -199,6 +202,9 @@ class TestCLI(unittest.TestCase):
             prefill_step_size=64,
             prompt_cache_size=3,
             prompt_cache_bytes=10**9,
+            kv_bits=4,
+            kv_group_size=32,
+            quantized_kv_start=0,
         )
         self.assertEqual(engine_class.call_args.kwargs["config"], expected)
         set_cache_limit.assert_called_with(2 * 10**9)

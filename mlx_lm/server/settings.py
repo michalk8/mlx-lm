@@ -1,6 +1,6 @@
 # Copyright © 2026 Apple Inc.
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import pydantic
 
@@ -52,7 +52,8 @@ class GenerationParams:
     config=pydantic.ConfigDict(strict=True, extra="forbid"),
 )
 class EngineConfig:
-    """The engine's limits: the context, the rows, the prefill and the prompt cache."""
+    """The engine's limits: the context, the rows, the prefill and the prompt cache;
+    and the quantization of the KV cache."""
 
     context_length: Annotated[int, pydantic.Field(ge=2)] | None = None
     max_tokens: int = pydantic.Field(8192, ge=1)
@@ -63,6 +64,10 @@ class EngineConfig:
 
     prompt_cache_size: int = pydantic.Field(10, ge=0)
     prompt_cache_bytes: int = pydantic.Field(1 << 63, ge=0)
+
+    kv_bits: Literal[2, 3, 4, 5, 6, 8] | None = None
+    kv_group_size: Literal[32, 64, 128] = 64
+    quantized_kv_start: int = pydantic.Field(5000, ge=0)
 
 
 class ServerConfig(pydantic.BaseModel):

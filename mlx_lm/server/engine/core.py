@@ -18,7 +18,7 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from mlx_lm import generator, sample_utils, tokenizer_utils
-from mlx_lm.cache import PrefixCache
+from mlx_lm.cache import PrefixCache, make_token_storage
 from mlx_lm.generate import TextState, TextStateMachine
 from mlx_lm.server import settings
 from mlx_lm.server.engine import distributed, errors, protocol
@@ -484,9 +484,15 @@ class Worker:
                     protocol.CheckpointKind.SYSTEM,
                 ),
             )
+        token_storage = make_token_storage(
+            bits=self._config.kv_bits,
+            group_size=self._config.kv_group_size,
+            quantize_from=self._config.quantized_kv_start,
+        )
         self._generator = generator.Generator(
             self._model,
             decode_concurrency=self._config.decode_concurrency,
+            token_storage=token_storage,
             prefix_cache=prefix_cache,
             prefill_step_size=self._config.prefill_step_size,
             group=self._group,

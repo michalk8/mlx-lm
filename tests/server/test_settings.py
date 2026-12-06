@@ -86,15 +86,23 @@ class TestSettings(unittest.TestCase):
             {"max_tokens": "5"},
             {"max_tokens": 5.0},
             {"max_tokens": 0},
+            {"kv_bits": "8"},
             {"other": 1},
         )
         for kwargs in bad:
             with self.assertRaises(pydantic.ValidationError):
                 settings.EngineConfig(**kwargs)
         settings.EngineConfig(
-            context_length=2, prompt_cache_size=0, prompt_cache_bytes=0
+            context_length=2,
+            prompt_cache_size=0,
+            prompt_cache_bytes=0,
+            kv_bits=2,
+            kv_group_size=128,
+            quantized_kv_start=0,
         )
         cases = [{"context_length": 1}, {"decode_concurrency": 0}]
+        # MLX doesn't quantize to 7 bits or in groups of 16.
+        cases += [{"kv_bits": 7}, {"kv_group_size": 16}, {"quantized_kv_start": -1}]
         for kwargs in cases + [{"prefill_step_size": 0}]:
             with self.subTest(**kwargs), self.assertRaises(pydantic.ValidationError):
                 settings.EngineConfig(**kwargs)

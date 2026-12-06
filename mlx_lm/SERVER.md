@@ -28,6 +28,12 @@ The decode batch pads each request to the longest one, so with long prompts,
 lower `--decode-concurrency` to use less memory. Paged attention, which does
 not pad, will be explored in the future.
 
+With `--kv-bits`, the KV cache takes less memory: once a request holds
+`--quantized-kv-start` tokens (default: 5000), its cache and that of the
+requests decoding with it are quantized to that many bits, in groups of
+`--kv-group-size` (default: 64). Models whose layers read their keys and values
+themselves, such as DeepSeek-V3 and Gemma 2, refuse it at startup.
+
 A system message after the first becomes user text if the chat template refuses
 or drops it. User text after a tool result joins that result if the template
 refuses it, as Mistral templates do.
@@ -44,7 +50,6 @@ These features are not supported yet:
 
 - Speculative decoding (`--draft-model`)
 - Images
-- KV cache quantization (`--kv-bits`)
 - A model, adapter or draft model in the request
 - Models without a chat template (`role_mapping`)
 - `seed` with a temperature above 0

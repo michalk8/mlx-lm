@@ -160,6 +160,40 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
                 (logprobs,) = event.logprobs
                 self.assertEqual(logprobs.top, ())
 
+    async def test_kv_quantization(self):
+        async def logprobs(
+            engine: core.Engine,
+        ) -> tuple[list[float], protocol.FinishedEvent]:
+            values = []
+            async for update in self.submit(engine, max_tokens=4, logprobs=0):
+                for event in update.events:
+                    values += [entry.logprob for entry in event.logprobs]
+                if update.end is not None:
+                    return values, update.end
+
+        exact, _ = await logprobs(await self.engine())
+        quantized = {"kv_bits": 4, "kv_group_size": 32}
+        # The prompt is shorter than the default start.
+        unquantized, _ = await logprobs(await self.engine(**quantized))
+        self.assertEqual(unquantized, exact)
+
+        engine = await self.engine(**quantized, quantized_kv_start=0)
+        first, _ = await logprobs(engine)
+        self.assertNotEqual(first, exact)
+        # The second turn restores the quantized prompt from the prompt cache.
+        second, end = await logprobs(engine)
+        self.assertGreater(end.usage.cached_tokens, 0)
+        self.assertEqual(second, first)
+
+        # The heads are 64 wide: groups of 128 fail the warm-up.
+        engine = await self.engine(start=False, kv_bits=4, kv_group_size=128)
+        with (
+            self.assertLogs(level="ERROR"),
+            self.assertRaisesRegex(ValueError, "Groups of 128"),
+        ):
+            await engine.start()
+        self.assertEqual(engine.status, core.EngineStatus.FAILED)
+
     async def test_stop_string(self):
         engine = await self.engine()
         text, _ = await self.collect(self.submit(engine, max_tokens=30))

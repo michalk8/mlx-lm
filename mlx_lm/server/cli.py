@@ -167,6 +167,23 @@ def _parser() -> argparse.ArgumentParser:
         help="Most prompt cache bytes, e.g. 8GB; 0 disables it (default: no limit)",
     )
     parser.add_argument(
+        "--kv-bits",
+        type=int,
+        help="Bits of the KV cache quantization: 2, 3, 4, 5, 6 or 8 (default: none)",
+    )
+    parser.add_argument(
+        "--kv-group-size",
+        type=int,
+        default=64,
+        help="Group size of the KV cache quantization: 32, 64 or 128 (default: 64)",
+    )
+    parser.add_argument(
+        "--quantized-kv-start",
+        type=int,
+        default=5000,
+        help="Sequence length from which the KV cache is quantized (default: 5000)",
+    )
+    parser.add_argument(
         "--cache-limit",
         type=utils._parse_size,
         default=10**9,
@@ -197,6 +214,9 @@ def _engine_config(args: argparse.Namespace) -> settings.EngineConfig:
         prefill_step_size=args.prefill_step_size,
         prompt_cache_size=args.prompt_cache_size,
         prompt_cache_bytes=args.prompt_cache_bytes,
+        kv_bits=args.kv_bits,
+        kv_group_size=args.kv_group_size,
+        quantized_kv_start=args.quantized_kv_start,
     )
 
 

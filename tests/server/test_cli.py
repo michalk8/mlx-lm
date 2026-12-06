@@ -127,6 +127,10 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(e.exception.code, 2)
             self.assertIn(message, stderr.getvalue())
 
+    def test_engine_flags_default_to_the_config(self):
+        args = cli._parser().parse_args(["--model", "m"])
+        self.assertEqual(cli._engine_config(args), settings.EngineConfig())
+
     def test_bad_flags_exit_before_the_load(self):
         load = self.enterContext(mock.patch.object(cli, "_load"))
         busy = self.enterContext(socket.create_server(("127.0.0.1", 0)))

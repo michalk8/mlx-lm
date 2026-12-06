@@ -92,6 +92,8 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _parser() -> argparse.ArgumentParser:
+    # Defaults from the config, so the two can't drift.
+    defaults = settings.EngineConfig()
     parser = argparse.ArgumentParser(
         description="Serve one model over OpenAI and Anthropic APIs."
     )
@@ -138,50 +140,53 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-tokens",
         type=int,
-        default=8192,
-        help="Default maximum number of generated tokens (default: 8192)",
+        default=defaults.max_tokens,
+        help="Default maximum number of generated tokens (default: %(default)s)",
     )
 
     parser.add_argument(
         "--decode-concurrency",
         type=int,
-        default=32,
-        help="Maximum number of requests that decode together (default: 32)",
+        default=defaults.decode_concurrency,
+        help="Maximum number of requests that decode together (default: %(default)s)",
     )
     parser.add_argument(
         "--prefill-step-size",
         type=int,
-        default=512,
-        help="Prompt tokens per prefill step (default: 512)",
+        default=defaults.prefill_step_size,
+        help="Prompt tokens per prefill step (default: %(default)s)",
     )
     parser.add_argument(
         "--prompt-cache-size",
         type=int,
-        default=10,
+        default=defaults.prompt_cache_size,
         help="Most prompt cache entries; 0 disables it (default: %(default)s)",
     )
     parser.add_argument(
         "--prompt-cache-bytes",
         type=utils._parse_size,
-        default=1 << 63,
+        default=defaults.prompt_cache_bytes,
         help="Most prompt cache bytes, e.g. 8GB; 0 disables it (default: no limit)",
     )
     parser.add_argument(
         "--kv-bits",
         type=int,
+        default=defaults.kv_bits,
         help="Bits of the KV cache quantization: 2, 3, 4, 5, 6 or 8 (default: none)",
     )
     parser.add_argument(
         "--kv-group-size",
         type=int,
-        default=64,
-        help="Group size of the KV cache quantization: 32, 64 or 128 (default: 64)",
+        default=defaults.kv_group_size,
+        help="Group size of the KV cache quantization: 32, 64 or 128 "
+        "(default: %(default)s)",
     )
     parser.add_argument(
         "--quantized-kv-start",
         type=int,
-        default=5000,
-        help="Sequence length from which the KV cache is quantized (default: 5000)",
+        default=defaults.quantized_kv_start,
+        help="Sequence length from which the KV cache is quantized "
+        "(default: %(default)s)",
     )
     parser.add_argument(
         "--cache-limit",

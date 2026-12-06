@@ -478,7 +478,11 @@ class Worker:
             prefix_cache = PrefixCache(
                 max_sequences=self._config.prompt_cache_size,
                 max_bytes=self._config.prompt_cache_bytes,
-                group=self._group,
+                eviction_order=(
+                    "assistant",
+                    protocol.CheckpointKind.USER,
+                    protocol.CheckpointKind.SYSTEM,
+                ),
             )
         self._generator = generator.Generator(
             self._model,

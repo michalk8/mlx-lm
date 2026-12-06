@@ -39,7 +39,7 @@ from mlx_lm.cache.model_cache import (
     ModelCache,
     ModelCacheHandle,
 )
-from mlx_lm.cache.prefix_cache import PrefixCache
+from mlx_lm.cache.prefix_cache import PrefixCache, agreed_max_rollback
 from mlx_lm.cache.state_cache import StateCache, StateCacheHandle
 
 __all__ = [
@@ -74,6 +74,7 @@ __all__ = [
     "ModelCacheHandle",
     "ModelCache",
     "PrefixCache",
+    "agreed_max_rollback",
     "read_metadata",
     "save_sequence",
     "load_sequence",

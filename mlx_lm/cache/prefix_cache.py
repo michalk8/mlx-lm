@@ -21,8 +21,9 @@ class PrefixCache:
     """Copies of sequences by their tokens, to start a prompt from its longest
     kept prefix. Past ``max_sequences`` or ``max_bytes``, the oldest go first,
     from the earliest kind in ``eviction_order`` that holds at least as many as
-    the next. Over ``group`` the ranks agree on sizes and rollback limits, so
-    that they keep the same. Use one cache configuration per PrefixCache."""
+    the next. Over the ``group`` its calls get, the ranks agree on sizes and
+    rollback limits, so that they keep the same. Use one cache configuration per
+    PrefixCache."""
 
     def __init__(
         self,
@@ -30,7 +31,6 @@ class PrefixCache:
         max_sequences: int = 10,
         max_bytes: int | None = None,
         eviction_order: Sequence[str] = ("assistant", "user", "system"),
-        group: mx.distributed.Group | None = None,
     ):
         if max_sequences < 1:
             raise ValueError(
@@ -46,20 +46,31 @@ class PrefixCache:
             raise ValueError("eviction_order can't be empty.")
         self._max_sequences = max_sequences
         self._max_bytes = max_bytes
-        self._group = group
         self._trie = TokenTrie()
         self._order = EvictionOrder(eviction_order)
         self._nbytes = 0
 
-    def match_length(self, tokens: Sequence[int], *, cache: ModelCache) -> int:
+    def match_length(
+        self,
+        tokens: Sequence[int],
+        *,
+        cache: ModelCache,
+        group: mx.distributed.Group | None = None,
+    ) -> int:
         """How many tokens of ``tokens`` ``restore`` would take from a kept copy."""
         if not self or not tokens:
             return 0
-        limit = agreed_max_rollback(cache, group=self._group)
+        limit = agreed_max_rollback(cache, group=group)
         match = self._trie.search(tuple(tokens), max_rollback=limit)
         return 0 if match is None else match.length
 
-    def restore(self, tokens: Sequence[int], *, cache: ModelCache) -> tuple[int, int]:
+    def restore(
+        self,
+        tokens: Sequence[int],
+        *,
+        cache: ModelCache,
+        group: mx.distributed.Group | None = None,
+    ) -> tuple[int, int]:
         """Add a sequence holding the longest kept prefix of ``tokens`` to
         ``cache``, a longer kept sequence's too if ``cache`` rolls back that far;
         return its index and length. Leave out a prompt's last token to forward
@@ -68,7 +79,7 @@ class PrefixCache:
             return cache.allocate_sequence(), 0
 
         tokens = tuple(tokens)
-        limit = agreed_max_rollback(cache, group=self._group)
+        limit = agreed_max_rollback(cache, group=group)
         match = self._trie.search(tokens, max_rollback=limit)
         if match is None:
             return cache.allocate_sequence(), 0
@@ -99,6 +110,7 @@ class PrefixCache:
         cache: ModelCache,
         sequence: int,
         kind: str = "assistant",
+        group: mx.distributed.Group | None = None,
     ) -> None:
         """Keep a copy of ``sequence``, which holds ``tokens``, as a sequence of
         ``kind``, if it can serve a prompt and fits."""
@@ -120,7 +132,7 @@ class PrefixCache:
             return
 
         contents = cache.read_sequence(sequence)
-        nbytes = _agreed_size(contents, group=self._group)
+        nbytes = _agreed_size(contents, group=group)
         if self._max_bytes is not None and nbytes > self._max_bytes:
             return
 
@@ -147,7 +159,7 @@ class PrefixCache:
         # Rolling back freely, it serves its prefixes: those of kinds that go no
         # later make way before anything is evicted.
         prefixes = self._trie.prefixes(tokens)
-        if prefixes and agreed_max_rollback(cache, group=self._group) is None:
+        if prefixes and agreed_max_rollback(cache, group=group) is None:
             rank = kinds.index(kind)
             for prefix, prefix_entry in prefixes:
                 if kinds.index(prefix_entry.kind) <= rank:

@@ -48,7 +48,8 @@ def apply_processors(
     processors: Sequence[Sequence[sample_utils.LogitsProcessor]],
     buffers: Sequence[TokenBuffer | None],
 ) -> tuple[mx.array, list[mx.array]]:
-    """Run each row's logits processors against its token history."""
+    """Run each row's logits processors against its token history; the histories
+    are returned to be evaluated with the step."""
     if not any(processors):
         return logits, []
 

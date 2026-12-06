@@ -381,10 +381,12 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
             keep = prefix_cache.keep
             recorded = []
 
-            def record_keep(tokens, *, cache, sequence, kind="assistant"):
+            def record_keep(tokens, *, cache, sequence, kind="assistant", group=None):
                 if kind != "assistant":
                     recorded.append((len(tokens), kind, cache.lengths[sequence]))
-                return keep(tokens, cache=cache, sequence=sequence, kind=kind)
+                return keep(
+                    tokens, cache=cache, sequence=sequence, kind=kind, group=group
+                )
 
             prefix_cache.keep = record_keep
             stream = self.submit(engine, checkpoints=checkpoints, max_tokens=1)

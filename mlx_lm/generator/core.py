@@ -14,8 +14,8 @@ from mlx_lm.cache import (
     ModelCache,
     PrefixCache,
     TokenStorageFactory,
+    agreed_max_rollback,
 )
-from mlx_lm.cache.prefix_cache import agreed_max_rollback
 from mlx_lm.generator import sampling
 
 __all__ = ["Generator", "NewTokens", "Step", "TokenLogprob"]
@@ -98,6 +98,7 @@ class Generator:
         self._prefix_cache = prefix_cache
         self._keep_kind = keep_kind
         self._prefill_step_size = prefill_step_size
+        self._group = group
 
         probe = model.create_cache(token_storage=token_storage)
         self._max_rollback = agreed_max_rollback(probe, group=group)
@@ -134,7 +135,7 @@ class Generator:
         checkpoints: Sequence[tuple[int, str]] = (),
     ) -> None:
         """Queue ``handle`` to prefill ``tokens`` and decode until ``max_tokens``
-        or ``remove``."""
+        or ``remove``. Sequences sharing a ``sampler`` object are sampled together."""
         self._check_open()
         if handle in self._sequences:
             raise ValueError(f"Handle {handle} is already live.")
@@ -293,6 +294,7 @@ class Generator:
                 cache=sequence.cache,
                 sequence=0,
                 kind=self._keep_kind,
+                group=self._group,
             )
         sequence.cache = None
 
@@ -357,6 +359,7 @@ class Generator:
                         cache=self._decode_cache,
                         sequence=item.index,
                         kind=self._keep_kind,
+                        group=self._group,
                     )
         return [item.index for item in freed]
 
@@ -416,10 +419,15 @@ class Generator:
                 return False
             cache = self._decode_cache
             prefix = sequence.tokens[:-1]
-            if self._prefix_cache.match_length(prefix, cache=cache) != prompt_end:
+            matched = self._prefix_cache.match_length(
+                prefix, cache=cache, group=self._group
+            )
+            if matched != prompt_end:
                 return False
             cache.reserve(_reserved_length(sequence))
-            index, num_cached = self._prefix_cache.restore(prefix, cache=cache)
+            index, num_cached = self._prefix_cache.restore(
+                prefix, cache=cache, group=self._group
+            )
 
         sequence.num_cached = num_cached
         sequence.num_prefilled = num_cached
@@ -432,7 +440,7 @@ class Generator:
         cache.reserve(_reserved_length(sequence))
         if self._prefix_cache is not None and prompt_end > 0:
             _, sequence.num_cached = self._prefix_cache.restore(
-                sequence.tokens[:-1], cache=cache
+                sequence.tokens[:-1], cache=cache, group=self._group
             )
         else:
             cache.allocate_sequence()
@@ -473,6 +481,7 @@ class Generator:
                     cache=cache,
                     sequence=0,
                     kind=kind,
+                    group=self._group,
                 )
         return computed
 
@@ -524,6 +533,8 @@ class Generator:
         self._place_sequences(targets, extra_joining)
 
     def _place_sequences(self, targets: Sequence[int], handles: Sequence[int]) -> None:
+        length = max(_reserved_length(self._sequences[handle]) for handle in handles)
+        self._decode_cache.reserve(length)
         for index, handle in zip(targets, handles, strict=True):
             sequence = self._sequences[handle]
             self._decode_cache.replace_sequences(

@@ -38,40 +38,11 @@ class EngineStatus(enum.StrEnum):
     FAILED = "failed"
 
 
-@dataclasses.dataclass(frozen=True, eq=False, kw_only=True)
-class _Submit:
-    """Queue a checked request."""
-
-    handle: int
-    request: protocol.Request
-    # The token limit: the requested one, or the default within the context.
-    max_tokens: int
-
-
-@dataclasses.dataclass(frozen=True)
-class _Cancel:
-    """End a request where it is."""
-
-    handle: int
-
-
-@dataclasses.dataclass(frozen=True)
-class _Close:
-    """Stop the worker after the commands before it."""
-
-
-# A message from the loop thread to the worker thread.
-_Command = _Submit | _Cancel | _Close
-
-# The events of a step, each with the handle of its request.
-_StepEvents = list[tuple[int, protocol.Event]]
-
-
 class Engine:
     """Generate for many requests at once.
 
     The engine runs on the event loop: ``start`` makes its step task. The task runs
-    each step of the ``_Worker`` on one thread that owns all MLX work, so the loop
+    each step of the ``Worker`` on one thread that owns all MLX work, so the loop
     stays free while the GPU works. The two threads share only the command queue
     and the events that a step returns.
 
@@ -107,9 +78,9 @@ class Engine:
         self._last_step: float | None = None
 
         # The loop thread adds the commands, and the worker thread takes them.
-        self._commands: collections.deque[_Command] = collections.deque()
+        self._commands: collections.deque[Command] = collections.deque()
         self._executor = futures.ThreadPoolExecutor(1, "mlx-lm-engine")
-        self._worker = _Worker(
+        self._worker = Worker(
             model, tokenizer, config=config, group=group, commands=self._commands
         )
 
@@ -148,7 +119,7 @@ class Engine:
         )
 
         handle = next(self._handles)
-        submission = _Submit(handle=handle, request=request, max_tokens=max_tokens)
+        submission = Submit(handle=handle, request=request, max_tokens=max_tokens)
         self._queues[handle] = asyncio.Queue()
         self._open.add(handle)
         self._add_command(submission)
@@ -179,7 +150,7 @@ class Engine:
             raise RuntimeError("Only rank 0 takes requests.")
         # An engine that stops ends all its requests itself.
         if self._status == EngineStatus.OK:
-            self._add_command(_Cancel(handle))
+            self._add_command(Cancel(handle))
 
     async def close(self) -> None:
         """End all requests with an error and stop the engine."""
@@ -190,7 +161,7 @@ class Engine:
                 raise RuntimeError("Only rank 0 can close a running engine.")
             self._status = EngineStatus.CLOSED
             # The last command: submit and cancel need the OK status.
-            self._add_command(_Close())
+            self._add_command(Close())
 
         await self.join()
 
@@ -211,7 +182,7 @@ class Engine:
             return 0.0
         return time.monotonic() - last_step
 
-    def _add_command(self, command: _Command) -> None:
+    def _add_command(self, command: "Command") -> None:
         """Queue a command for the worker thread, and wake the step task."""
         self._commands.append(command)
         self._wakeup.set()
@@ -326,7 +297,7 @@ class Engine:
         self._status = EngineStatus.FAILED
         self.error = error
 
-    def _dispatch(self, events: _StepEvents) -> None:
+    def _dispatch(self, events: "StepEvents") -> None:
         """Put the events of a step in the queues of their requests."""
         if not events:
             return
@@ -344,8 +315,37 @@ class Engine:
                 queue.put_nowait(request_events)
 
 
+@dataclasses.dataclass(frozen=True, eq=False, kw_only=True)
+class Submit:
+    """Queue a checked request."""
+
+    handle: int
+    request: protocol.Request
+    # The token limit: the requested one, or the default within the context.
+    max_tokens: int
+
+
+@dataclasses.dataclass(frozen=True)
+class Cancel:
+    """End a request where it is."""
+
+    handle: int
+
+
+@dataclasses.dataclass(frozen=True)
+class Close:
+    """Stop the worker after the commands before it."""
+
+
+# A message from the loop thread to the worker thread.
+Command = Submit | Cancel | Close
+
+# The events of a step, each with the handle of its request.
+StepEvents = list[tuple[int, protocol.Event]]
+
+
 @dataclasses.dataclass(eq=False, kw_only=True)
-class _Generation:
+class Generation:
     """A request being generated: its counters, detokenizer, and stop readers."""
 
     handle: int
@@ -428,7 +428,7 @@ class _Generation:
         return dataclasses.replace(delta, content=cut.content)
 
 
-class _Worker:
+class Worker:
     """The state and the steps of an engine: all of it runs on the worker thread.
 
     The loop thread reads only ``rank``, and adds the commands to the queue.
@@ -441,7 +441,7 @@ class _Worker:
         *,
         config: settings.EngineConfig,
         group: mx.distributed.Group | None,
-        commands: collections.deque[_Command],
+        commands: collections.deque[Command],
     ):
         self._model = model
         self._tokenizer = tokenizer
@@ -459,11 +459,11 @@ class _Worker:
         self._xtc_special_tokens = (*tokenizer.encode("\n"), *tokenizer.eos_token_ids)
 
         # Every live request from its submit to its end, by handle.
-        self._generations: dict[int, _Generation] = {}
+        self._generations: dict[int, Generation] = {}
         self._generator: generator.Generator | None = None
 
         # The events of this step; the step returns them.
-        self._events: _StepEvents = []
+        self._events: StepEvents = []
 
     def warm_up(self) -> int:
         """Warm up the model, and make the generator and its prefix cache.
@@ -489,7 +489,7 @@ class _Worker:
         )
         return vocab_size
 
-    def advance(self) -> tuple[_StepEvents, bool, bool]:
+    def advance(self) -> tuple[StepEvents, bool, bool]:
         """Handle the commands and run a step.
 
         Return the events of the step, whether the engine is idle, and whether a
@@ -507,7 +507,7 @@ class _Worker:
             mx.synchronize()
             mx.clear_cache()
 
-    def shut_down(self, status: EngineStatus) -> _StepEvents:
+    def shut_down(self, status: EngineStatus) -> StepEvents:
         """End the requests that are left, and free the memory; return the events."""
         try:
             # Queued submits stay in Engine._open and get FailedEvent there.
@@ -540,30 +540,30 @@ class _Worker:
         """Handle this step's commands. True after a close."""
         for command in self._next_commands():
             match command:
-                case _Submit():
+                case Submit():
                     self._submit(command)
-                case _Cancel(handle=handle):
+                case Cancel(handle=handle):
                     self._cancel(handle)
-                case _Close():
+                case Close():
                     return True
                 case _:
                     assert_never(command)
 
         return False
 
-    def _next_commands(self) -> list[_Command]:
+    def _next_commands(self) -> list[Command]:
         """This step's commands: rank 0 takes its queue, and every rank gets them."""
         commands = []
         if self.rank == 0:
             commands = self._take_queued_commands()
         return distributed.share(self._group, commands)
 
-    def _take_queued_commands(self) -> list[_Command]:
+    def _take_queued_commands(self) -> list[Command]:
         """Take the commands in the queue now, without waiting for more."""
         # Only this thread takes from the queue, so these commands are there.
         return [self._commands.popleft() for _ in range(len(self._commands))]
 
-    def _submit(self, submission: _Submit) -> None:
+    def _submit(self, submission: Submit) -> None:
         """Make the generation of a new request, track it, and queue it."""
         generation = self._new_generation(submission)
         params = submission.request.params
@@ -571,7 +571,7 @@ class _Worker:
             params, xtc_special_tokens=self._xtc_special_tokens
         )
         checkpoints = _checkpoints_to_store(
-            submission.request, trimmable=self._generator.is_trimmable
+            submission.request, slice_prefixes=self._generator.max_rollback is None
         )
         self._generator.add(
             submission.handle,
@@ -584,7 +584,7 @@ class _Worker:
         )
         self._generations[submission.handle] = generation
 
-    def _new_generation(self, submission: _Submit) -> _Generation:
+    def _new_generation(self, submission: Submit) -> Generation:
         """The generation of a new request, before its prefill."""
         request = submission.request
         machine = self._machine
@@ -592,7 +592,7 @@ class _Worker:
             machine = self._no_tool_calls_machine
         text_reader, stop_reader = _text_readers(machine, request)
 
-        return _Generation(
+        return Generation(
             handle=submission.handle,
             request=request,
             max_tokens=submission.max_tokens,
@@ -639,7 +639,7 @@ class _Worker:
 
     def _read_token(
         self,
-        generation: _Generation,
+        generation: Generation,
         token: int,
         *,
         logprobs: tuple[protocol.TokenLogprob, ...],
@@ -669,7 +669,7 @@ class _Worker:
 
     def _finish(
         self,
-        generation: _Generation,
+        generation: Generation,
         *,
         event: protocol.FinishedEvent | protocol.FailedEvent,
     ) -> None:
@@ -677,12 +677,12 @@ class _Worker:
         del self._generations[generation.handle]
         self._add_event(generation, event)
 
-    def _add_event(self, generation: _Generation, event: protocol.Event) -> None:
+    def _add_event(self, generation: Generation, event: protocol.Event) -> None:
         """Keep an event for the end of the step; only rank 0 sends events."""
         if self.rank == 0:
             self._events.append((generation.handle, event))
 
-    def _take_events(self) -> _StepEvents:
+    def _take_events(self) -> StepEvents:
         """Take the events of this step."""
         events, self._events = self._events, []
         return events
@@ -772,11 +772,11 @@ def _text_readers(
 
 
 def _checkpoints_to_store(
-    request: protocol.Request, *, trimmable: bool
+    request: protocol.Request, *, slice_prefixes: bool
 ) -> tuple[tuple[int, protocol.CheckpointKind], ...]:
     """The checkpoints where prefill stores a copy of the prompt cache."""
-    # A trimmable cache's final entry also serves user checkpoints.
-    if trimmable:
+    # If prefixes slice out of the final entry, it also serves user checkpoints.
+    if slice_prefixes:
         system = protocol.CheckpointKind.SYSTEM
         return tuple((p, kind) for p, kind in request.checkpoints if kind == system)
 

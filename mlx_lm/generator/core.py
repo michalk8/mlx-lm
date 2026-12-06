@@ -15,6 +15,7 @@ from mlx_lm.cache import (
     PrefixCache,
     TokenStorageFactory,
 )
+from mlx_lm.cache.prefix_cache import agreed_max_rollback
 from mlx_lm.generator import sampling
 
 __all__ = ["Generator", "NewTokens", "Step", "TokenLogprob"]
@@ -99,7 +100,7 @@ class Generator:
         self._prefill_step_size = prefill_step_size
 
         probe = model.create_cache(token_storage=token_storage)
-        self._trimmable = _agreed_all(probe.max_rollback is None, group=group)
+        self._max_rollback = agreed_max_rollback(probe, group=group)
         self._decode_concurrency = (
             decode_concurrency
             if _agreed_all(_supports_batch(probe), group=group)
@@ -110,14 +111,14 @@ class Generator:
         self._closed = False
         self._error: str | None = None
 
-        self._sequences: dict[int, _Sequence] = {}
+        self._sequences: dict[int, LiveSequence] = {}
         self._waiting: collections.deque[int] = collections.deque()
         self._prefilling: int | None = None
         self._decode_cache: ModelCache | None = None
         # Decoding handle -> sequence index in _decode_cache.
         self._decode_index: dict[int, int] = {}
-        self._freed: list[_FreedSequence] = []
-        self._pending: _Pending | None = None
+        self._freed: list[FreedSequence] = []
+        self._pending: Pending | None = None
         self._cancelled: set[int] = set()
         self._decode_steps = 0
 
@@ -147,7 +148,7 @@ class Generator:
             raise ValueError("A sequence needs at least one prompt token.")
 
         validated = self._validate_checkpoints(checkpoints, len(prompt))
-        self._sequences[handle] = _Sequence(
+        self._sequences[handle] = LiveSequence(
             tokens=prompt,
             sampler=sampler,
             processors=tuple(logits_processors),
@@ -224,9 +225,10 @@ class Generator:
         return len(self._waiting)
 
     @property
-    def is_trimmable(self) -> bool:
-        """Whether every layer's cache rolls back freely across all ranks."""
-        return self._trimmable
+    def max_rollback(self) -> int | None:
+        """How far every layer's cache rolls back on the most limited rank;
+        None for no limit."""
+        return self._max_rollback
 
     @property
     def nbytes(self) -> int:
@@ -300,7 +302,7 @@ class Generator:
         tokens = (
             sequence.cached_tokens if keep and self._prefix_cache is not None else None
         )
-        self._freed.append(_FreedSequence(index=index, tokens=tokens))
+        self._freed.append(FreedSequence(index=index, tokens=tokens))
 
     def _step(self) -> Step:
         previous, cancelled = self._pending, self._cancelled
@@ -399,7 +401,7 @@ class Generator:
         return cached, joining
 
     def _try_direct_join(
-        self, handle: int, sequence: "_Sequence", prompt_end: int
+        self, handle: int, sequence: "LiveSequence", prompt_end: int
     ) -> bool:
         if prompt_end == 0:
             cache = self._ensure_decode_cache()
@@ -425,7 +427,7 @@ class Generator:
         self._decode_index[handle] = index
         return True
 
-    def _start_prefill(self, sequence: "_Sequence", prompt_end: int) -> None:
+    def _start_prefill(self, sequence: "LiveSequence", prompt_end: int) -> None:
         cache = self._model.create_cache(token_storage=self._token_storage)
         cache.reserve(_reserved_length(sequence))
         if self._prefix_cache is not None and prompt_end > 0:
@@ -444,7 +446,7 @@ class Generator:
             )
         return self._decode_cache
 
-    def _prefill_sequence(self, sequence: "_Sequence", budget: int) -> int:
+    def _prefill_sequence(self, sequence: "LiveSequence", budget: int) -> int:
         computed = 0
         prompt_end = len(sequence.tokens) - 1
         cache = sequence.cache
@@ -530,7 +532,7 @@ class Generator:
             sequence.cache = None
             self._decode_index[handle] = index
 
-    def _prepare_for_decode(self, sequence: "_Sequence") -> None:
+    def _prepare_for_decode(self, sequence: "LiveSequence") -> None:
         if sequence.processors:
             sequence.token_buffer = sampling.TokenBuffer(sequence.tokens[:-1])
         sequence.next_token = mx.array([sequence.tokens[-1]], dtype=mx.uint32)
@@ -572,13 +574,13 @@ class Generator:
             sequence.num_sampled += 1
             handles.append(handle)
 
-        self._pending = _Pending(
+        self._pending = Pending(
             handles=tuple(handles), tokens=sampled, logprobs=logprob_arrays
         )
 
     def _collect_previous(
         self,
-        previous: "_Pending | None",
+        previous: "Pending | None",
         *,
         cancelled: set[int],
         completed: set[int],
@@ -620,7 +622,7 @@ class Generator:
 
 
 @dataclasses.dataclass(eq=False, kw_only=True)
-class _Sequence:
+class LiveSequence:
     """State of one live sequence."""
 
     tokens: tuple[int, ...]
@@ -648,7 +650,7 @@ class _Sequence:
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
-class _FreedSequence:
+class FreedSequence:
     """A decode sequence that ended and waits to be kept and freed or reused."""
 
     index: int
@@ -656,7 +658,7 @@ class _FreedSequence:
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
-class _Pending:
+class Pending:
     """The previous step's async-evaluated decode output."""
 
     handles: tuple[int, ...]
@@ -683,7 +685,7 @@ def _supports_batch(probe: ModelCache) -> bool:
     return True
 
 
-def _reserved_length(sequence: _Sequence) -> int:
+def _reserved_length(sequence: LiveSequence) -> int:
     """Slots to reserve for ``sequence``: its prompt plus bounded decode headroom."""
     decode = (
         _RESERVED_DECODE_TOKENS

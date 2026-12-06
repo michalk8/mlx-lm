@@ -262,7 +262,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         await self.collect(stream)
         await stream.aclose()
         commands = [type(call.args[0]) for call in add_command.call_args_list]
-        self.assertEqual(commands, [core._Submit])
+        self.assertEqual(commands, [core.Submit])
 
     async def test_cancel_and_retry_in_one_step(self):
         engine = await self.engine()
@@ -309,7 +309,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
             request = protocol.Request(
                 [0], text_state="normal", parse_tool_calls=tool_calls
             )
-            submission = core._Submit(handle=0, request=request, max_tokens=len(tokens))
+            submission = core.Submit(handle=0, request=request, max_tokens=len(tokens))
             generation = engine._worker._new_generation(submission)
             got = Delta()
             for token in tokens:
@@ -334,7 +334,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         def cancel_then_prefill(sequence, budget):
             # On the worker thread: add the command, as the loop would.
             (generation,) = engine._worker._generations.values()
-            command = core._Cancel(generation.handle)
+            command = core.Cancel(generation.handle)
             engine._commands.append(command)
             return prefill_sequence(sequence, budget)
 
@@ -368,15 +368,15 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
         user = (9, protocol.CheckpointKind.USER)
         prompt_end = (len(self.prompt) - 1, protocol.CheckpointKind.USER)
         cases = [
-            # The final entry of a trimmable cache serves the user checkpoint.
-            (True, (system, user), (system,)),
-            (False, (system, user), (system, user)),
+            # With unbounded rollback, the final entry serves the user checkpoint.
+            (None, (system, user), (system,)),
+            (0, (system, user), (system, user)),
             # Without a user checkpoint, the prompt end is kept.
-            (False, (system,), (system, prompt_end)),
+            (0, (system,), (system, prompt_end)),
         ]
-        for trimmable, checkpoints, stored in cases:
+        for max_rollback, checkpoints, stored in cases:
             engine = await self.engine()
-            engine._worker._generator._trimmable = trimmable
+            engine._worker._generator._max_rollback = max_rollback
             prefix_cache = engine._worker._generator._prefix_cache
             keep = prefix_cache.keep
             recorded = []
@@ -470,7 +470,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
 
     async def test_lost_commands_end_with_the_failure(self):
         engine = await self.engine()
-        new_generation = core._Worker._new_generation
+        new_generation = core.Worker._new_generation
         submissions = []
 
         def fail_second(worker, submission):
@@ -480,7 +480,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
             return new_generation(worker, submission)
 
         self.enterContext(
-            mock.patch.object(core._Worker, "_new_generation", fail_second)
+            mock.patch.object(core.Worker, "_new_generation", fail_second)
         )
         # No await between them, so one step takes all three commands.
         streams = [self.submit(engine, max_tokens=5) for _ in range(3)]
@@ -515,14 +515,14 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_decode_ends_only_its_request(self):
         engine = await self.engine()
-        read_token = core._Generation.read_token
+        read_token = core.Generation.read_token
 
         def broken_read(generation, token):
             if generation.max_tokens == 5:
                 raise RuntimeError("Injected decode failure")
             return read_token(generation, token)
 
-        with mock.patch.object(core._Generation, "read_token", broken_read):
+        with mock.patch.object(core.Generation, "read_token", broken_read):
             with self.assertLogs(level="ERROR"):
                 # No await between the submits, so both decode together.
                 good = self.submit(engine, max_tokens=20)
@@ -556,7 +556,7 @@ class TestReadToken(unittest.TestCase):
         request = protocol.Request([0], text_state=state, params=params)
         reader, stop_reader = core._text_readers(machine, request)
         # The limit ends the request at its last token.
-        generation = core._Generation(
+        generation = core.Generation(
             handle=0,
             request=protocol.Request([0]),
             max_tokens=len(tokens),

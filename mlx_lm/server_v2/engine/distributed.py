@@ -7,7 +7,7 @@ from typing import Any
 
 import mlx.core as mx
 
-__all__ = ["all_max", "all_min", "share", "sync_seed"]
+__all__ = ["share", "sync_seed"]
 
 
 def share(group: mx.distributed.Group | None, obj: Any) -> Any:
@@ -29,24 +29,6 @@ def share(group: mx.distributed.Group | None, obj: Any) -> Any:
     if group.rank() == 0:
         return obj
     return pickle.loads(memoryview(buffer))
-
-
-def all_max(group: mx.distributed.Group | None, value: int) -> int:
-    """The largest value of all ranks."""
-    if group is None:
-        return value
-
-    array = mx.array(value, dtype=mx.int64)
-    return mx.distributed.all_max(array, group=group).item()
-
-
-def all_min(group: mx.distributed.Group | None, value: int) -> int:
-    """The smallest value of all ranks."""
-    if group is None:
-        return value
-
-    array = mx.array(value, dtype=mx.int64)
-    return mx.distributed.all_min(array, group=group).item()
 
 
 def sync_seed(group: mx.distributed.Group | None) -> None:

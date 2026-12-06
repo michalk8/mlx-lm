@@ -11,7 +11,7 @@ from mlx_lm.server_v2.engine import core, distributed
 class TestDistributed(unittest.TestCase):
 
     def test_share(self):
-        commands = [core._Cancel(3), core._Close()]
+        commands = [core.Cancel(3), core.Close()]
         sent = []
 
         def all_sum(value, *, group):

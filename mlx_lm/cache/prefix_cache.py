@@ -11,7 +11,7 @@ import mlx.core as mx
 from mlx_lm.cache.kv.storage import StoredTokens
 from mlx_lm.cache.model_cache import ModelCache
 
-__all__ = ["PrefixCache"]
+__all__ = ["PrefixCache", "agreed_max_rollback"]
 
 # Stands for no rollback limit when the ranks agree on one.
 _NO_ROLLBACK_LIMIT = 2**62
@@ -55,7 +55,7 @@ class PrefixCache:
         """How many tokens of ``tokens`` ``restore`` would take from a kept copy."""
         if not self or not tokens:
             return 0
-        limit = _agreed_max_rollback(cache, group=self._group)
+        limit = agreed_max_rollback(cache, group=self._group)
         match = self._trie.search(tuple(tokens), max_rollback=limit)
         return 0 if match is None else match.length
 
@@ -68,7 +68,7 @@ class PrefixCache:
             return cache.allocate_sequence(), 0
 
         tokens = tuple(tokens)
-        limit = _agreed_max_rollback(cache, group=self._group)
+        limit = agreed_max_rollback(cache, group=self._group)
         match = self._trie.search(tokens, max_rollback=limit)
         if match is None:
             return cache.allocate_sequence(), 0
@@ -147,7 +147,7 @@ class PrefixCache:
         # Rolling back freely, it serves its prefixes: those of kinds that go no
         # later make way before anything is evicted.
         prefixes = self._trie.prefixes(tokens)
-        if prefixes and _agreed_max_rollback(cache, group=self._group) is None:
+        if prefixes and agreed_max_rollback(cache, group=self._group) is None:
             rank = kinds.index(kind)
             for prefix, prefix_entry in prefixes:
                 if kinds.index(prefix_entry.kind) <= rank:
@@ -196,6 +196,23 @@ class PrefixCache:
             self._nbytes -= entry.nbytes
             evicted.append((tokens, entry))
         return evicted
+
+
+def agreed_max_rollback(
+    cache: ModelCache, *, group: mx.distributed.Group | None
+) -> int | None:
+    """How far ``cache`` rolls back on the most limited rank of ``group``; None
+    for no limit."""
+    limit = cache.max_rollback
+    if group is None:
+        return limit
+
+    offered = _NO_ROLLBACK_LIMIT if limit is None else limit
+    # On the CPU, so as not to wait for the work queued on the GPU.
+    agreed = mx.distributed.all_min(
+        mx.array(offered, dtype=mx.int64), group=group, stream=mx.cpu
+    ).item()
+    return None if agreed == _NO_ROLLBACK_LIMIT else agreed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -375,23 +392,6 @@ def _agreed_size(
         mx.array(nbytes, dtype=mx.int64), group=group, stream=mx.cpu
     )
     return agreed.item()
-
-
-def _agreed_max_rollback(
-    cache: ModelCache, *, group: mx.distributed.Group | None
-) -> int | None:
-    """How far ``cache`` rolls back on the most limited rank of ``group``; None
-    for no limit."""
-    limit = cache.max_rollback
-    if group is None:
-        return limit
-
-    offered = _NO_ROLLBACK_LIMIT if limit is None else limit
-    # On the CPU, so as not to wait for the work queued on the GPU.
-    agreed = mx.distributed.all_min(
-        mx.array(offered, dtype=mx.int64), group=group, stream=mx.cpu
-    ).item()
-    return None if agreed == _NO_ROLLBACK_LIMIT else agreed
 
 
 def _nearest(

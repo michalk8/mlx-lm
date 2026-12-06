@@ -8,7 +8,7 @@ from typing import Self
 import mlx.core as mx
 import mlx.nn as nn
 
-from mlx_lm import sample_utils, utils
+from mlx_lm import sample_utils
 from mlx_lm.cache import (
     DenseTokenStorage,
     ModelCache,
@@ -21,6 +21,9 @@ __all__ = ["Generator", "NewTokens", "Step", "TokenLogprob"]
 
 # Periodically release unused MLX allocator buffers during non-stop decode.
 _CLEAR_CACHE_INTERVAL = 512
+
+# Decode headroom reserved alongside a prompt so short generations don't regrow.
+_RESERVED_DECODE_TOKENS = 256
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -104,7 +107,6 @@ class Generator:
         )
 
         self._stream = mx.default_stream(mx.default_device())
-        self._old_wired_limit = utils.maybe_set_recommended_wired_limit()
         self._closed = False
         self._error: str | None = None
 
@@ -185,7 +187,7 @@ class Generator:
             self._cancelled.clear()
 
     def close(self) -> None:
-        """Release caches and restore the wired memory limit."""
+        """Synchronize the stream and release active caches."""
         if self._closed:
             return
         self._closed = True
@@ -200,9 +202,6 @@ class Generator:
             self._freed.clear()
             self._pending = None
             self._cancelled.clear()
-            if self._old_wired_limit is not None:
-                mx.set_wired_limit(self._old_wired_limit)
-                self._old_wired_limit = None
 
     def __enter__(self) -> Self:
         return self
@@ -417,6 +416,7 @@ class Generator:
             prefix = sequence.tokens[:-1]
             if self._prefix_cache.match_length(prefix, cache=cache) != prompt_end:
                 return False
+            cache.reserve(_reserved_length(sequence))
             index, num_cached = self._prefix_cache.restore(prefix, cache=cache)
 
         sequence.num_cached = num_cached
@@ -427,14 +427,13 @@ class Generator:
 
     def _start_prefill(self, sequence: "_Sequence", prompt_end: int) -> None:
         cache = self._model.create_cache(token_storage=self._token_storage)
+        cache.reserve(_reserved_length(sequence))
         if self._prefix_cache is not None and prompt_end > 0:
             _, sequence.num_cached = self._prefix_cache.restore(
                 sequence.tokens[:-1], cache=cache
             )
         else:
             cache.allocate_sequence()
-        if sequence.num_cached < prompt_end:
-            cache.reserve(prompt_end)
         sequence.cache = cache
         sequence.num_prefilled = sequence.num_cached
 
@@ -682,6 +681,16 @@ def _supports_batch(probe: ModelCache) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _reserved_length(sequence: _Sequence) -> int:
+    """Slots to reserve for ``sequence``: its prompt plus bounded decode headroom."""
+    decode = (
+        _RESERVED_DECODE_TOKENS
+        if sequence.max_tokens is None
+        else min(sequence.max_tokens, _RESERVED_DECODE_TOKENS)
+    )
+    return len(sequence.tokens) + decode - 1
 
 
 def _chunk_end(

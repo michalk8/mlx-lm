@@ -18,6 +18,7 @@ import uvicorn
 from fastapi.middleware import cors
 
 from mlx_lm import utils
+from mlx_lm.generate import wired_limit
 from mlx_lm.server_v2 import settings
 from mlx_lm.server_v2.api import anthropic, app, openai
 from mlx_lm.server_v2.chat import rendering
@@ -69,21 +70,23 @@ def main(argv: list[str] | None = None) -> None:
     context_length = _context_length(config, model_path)
     engine_config = dataclasses.replace(engine_config, context_length=context_length)
     mx.set_cache_limit(args.cache_limit)
-    engine = core.Engine(model, tokenizer, config=engine_config, group=group)
+    # The wired limit is process-wide: hold it from the warm-up to the exit.
+    with wired_limit(model):
+        engine = core.Engine(model, tokenizer, config=engine_config, group=group)
 
-    if group is not None and group.rank() != 0:
-        # The other ranks have no server: rank 0 sends the requests and the close.
-        asyncio.run(_run_engine_only(engine))
-    else:
-        server_config = settings.ServerConfig(
-            model_id=args.model,
-            default_params=default_params,
-            template_kwargs=args.chat_template_args,
-        )
-        state = app.ServerState(
-            engine=engine, tokenizer=tokenizer, config=server_config
-        )
-        _run_server(args, state)
+        if group is not None and group.rank() != 0:
+            # The other ranks have no server: rank 0 sends the requests and the close.
+            asyncio.run(_run_engine_only(engine))
+        else:
+            server_config = settings.ServerConfig(
+                model_id=args.model,
+                default_params=default_params,
+                template_kwargs=args.chat_template_args,
+            )
+            state = app.ServerState(
+                engine=engine, tokenizer=tokenizer, config=server_config
+            )
+            _run_server(args, state)
 
     sys.exit(1 if engine.error is not None else 0)
 

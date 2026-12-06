@@ -52,7 +52,7 @@ class APIError(Exception):
 
         Logs an exception that is not an API, HTTP or engine error, with its traceback.
         """
-        if isinstance(e, APIError):
+        if isinstance(e, cls):
             return e
         if isinstance(e, fastapi.exceptions.RequestValidationError):
             return cls.from_validation_error(e)

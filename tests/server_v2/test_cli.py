@@ -163,6 +163,20 @@ class TestCLI(unittest.TestCase):
         self.enterContext(mock.patch.object(asyncio, "run", interrupt))
         self.enterContext(mock.patch.object(logging, "basicConfig"))
         set_cache_limit = self.enterContext(mock.patch.object(mx, "set_cache_limit"))
+        events = []
+
+        @contextlib.contextmanager
+        def wired_limit(model):
+            events.append("raise")
+            yield
+            events.append("restore")
+
+        def engine(*args, **kwargs):
+            events.append("engine")
+            return mock.DEFAULT
+
+        self.enterContext(mock.patch.object(cli, "wired_limit", wired_limit))
+        engine_class.side_effect = engine
         argv = ["--model", "m", "--decode-concurrency", "4"]
         argv += ["--temp", "0.5", "--chat-template-args", '{"x": 1}']
         argv += ["--max-tokens", "100", "--prefill-step-size", "64"]
@@ -176,6 +190,8 @@ class TestCLI(unittest.TestCase):
             with self.assertRaises(SystemExit) as e:
                 cli.main(argv)
             self.assertEqual(e.exception.code, code)
+        # The engine runs inside the wired limit, restored before the exit.
+        self.assertEqual(events, ["raise", "engine", "restore"] * 2)
         expected = settings.EngineConfig(
             context_length=64,
             max_tokens=100,

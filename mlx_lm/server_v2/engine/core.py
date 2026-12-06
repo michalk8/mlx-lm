@@ -251,7 +251,7 @@ class Engine:
         except asyncio.CancelledError:
             self._status = EngineStatus.CLOSED
             # Run shut_down on the worker thread once warm_up finishes so any
-            # created generator and wired limit are released.
+            # created generator is released.
             self._executor.submit(self._worker.shut_down, self._status)
             self._executor.shutdown(wait=False)
             return

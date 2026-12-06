@@ -464,63 +464,47 @@ class TestGenerator(unittest.TestCase):
                 ):
                     no_cache.add(0, tokens=[1, 2, 3, 4], checkpoints=checkpoints)
 
-        with (
-            mock.patch(
-                "mlx_lm.utils.maybe_set_recommended_wired_limit", return_value=123
-            ),
-            mock.patch("mlx.core.set_wired_limit") as set_limit,
+        generator = Generator(self.llama, prefix_cache=PrefixCache())
+        with self.assertRaises(ValueError):
+            generator.add(0, tokens=())
+        with self.assertRaises(ValueError):
+            generator.add(0, tokens=[1, 2], max_tokens=0)
+        with self.assertRaises(ValueError):
+            generator.add(0, tokens=[1, 2], logprobs=-1)
+        for checkpoints in (
+            [(0, "system")],
+            [(4, "system")],
+            [(2, "system"), (2, "user")],
+            [(2, "unknown")],
         ):
-            generator = Generator(self.llama, prefix_cache=PrefixCache())
-            with self.assertRaises(ValueError):
-                generator.add(0, tokens=())
-            with self.assertRaises(ValueError):
-                generator.add(0, tokens=[1, 2], max_tokens=0)
-            with self.assertRaises(ValueError):
-                generator.add(0, tokens=[1, 2], logprobs=-1)
-            for checkpoints in (
-                [(0, "system")],
-                [(4, "system")],
-                [(2, "system"), (2, "user")],
-                [(2, "unknown")],
+            with (
+                self.subTest(checkpoints=checkpoints),
+                self.assertRaises(ValueError),
             ):
-                with (
-                    self.subTest(checkpoints=checkpoints),
-                    self.assertRaises(ValueError),
-                ):
-                    generator.add(0, tokens=[1, 2, 3, 4], checkpoints=checkpoints)
+                generator.add(0, tokens=[1, 2, 3, 4], checkpoints=checkpoints)
 
+        generator.add(0, tokens=[1, 2, 3, 4])
+        with self.assertRaises(ValueError):
             generator.add(0, tokens=[1, 2, 3, 4])
-            with self.assertRaises(ValueError):
-                generator.add(0, tokens=[1, 2, 3, 4])
-            # remove is idempotent on unknown or already-ended handles.
-            generator.remove([999])
-            generator.remove([0, 0], keep=False)
-            generator.remove([0], keep=False)
+        # remove is idempotent on unknown or already-ended handles.
+        generator.remove([999])
+        generator.remove([0, 0], keep=False)
+        generator.remove([0], keep=False)
 
-            generator.close()
-            generator.close()  # idempotent
-            set_limit.assert_called_once_with(123)
-            with self.assertRaises(ValueError):
-                generator.add(1, tokens=[1, 2])
+        generator.close()
+        generator.close()  # idempotent
+        with self.assertRaises(ValueError):
+            generator.add(1, tokens=[1, 2])
 
-        # close() releases caches and wired limit even if synchronize raises.
-        with (
-            mock.patch(
-                "mlx_lm.utils.maybe_set_recommended_wired_limit", return_value=456
-            ),
-            mock.patch("mlx.core.set_wired_limit") as set_limit,
-        ):
-            generator = Generator(self.llama)
-            generator.add(1, tokens=[1, 2, 3, 4], max_tokens=2)
-            generator.step()
-            with mock.patch(
-                "mlx.core.synchronize", side_effect=RuntimeError("gpu fault")
-            ):
-                with self.assertRaisesRegex(RuntimeError, "gpu fault"):
-                    generator.close()
-            self.assertEqual(len(generator), 0)
-            self.assertEqual(generator.nbytes, 0)
-            set_limit.assert_called_once_with(456)
+        # close() releases caches even if synchronize raises.
+        generator = Generator(self.llama)
+        generator.add(1, tokens=[1, 2, 3, 4], max_tokens=2)
+        generator.step()
+        with mock.patch("mlx.core.synchronize", side_effect=RuntimeError("gpu fault")):
+            with self.assertRaisesRegex(RuntimeError, "gpu fault"):
+                generator.close()
+        self.assertEqual(len(generator), 0)
+        self.assertEqual(generator.nbytes, 0)
 
 
 if __name__ == "__main__":

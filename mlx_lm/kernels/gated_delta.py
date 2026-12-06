@@ -3,7 +3,7 @@
 """The gated delta rule's Metal kernels."""
 
 import os
-from typing import Optional, Tuple
+from typing import Tuple
 
 import mlx.core as mx
 
@@ -15,16 +15,15 @@ __all__ = [
 
 # For the shapes it supports, the packed kernel is bitwise-identical by
 # construction to an explicit-tree comparator kernel that the tests pin it
-# against (see _make_gated_delta_packed_kernel). Every other shape (masks,
-# vector gates, Dk != 128) and the MLX_GDN_PACKED=0 kill-switch use the
-# original simd_sum kernels, unchanged.
+# against (see _make_gated_delta_packed_kernel). Every other shape (vector
+# gates, Dk != 128) and the MLX_GDN_PACKED=0 kill-switch use the original
+# simd_sum kernels, unchanged.
 _ENABLE_GDN_PACKED = os.environ.get("MLX_GDN_PACKED", "1") != "0"
 
 
-def _make_gated_delta_kernel(has_mask=False, vectorized=False):
+def _make_gated_delta_kernel(vectorized=False):
     if not mx.metal.is_available():
         return None
-    mask_source = "mask[b_idx * T + t]" if has_mask else "true"
 
     # Configure g indexing based on whether gating is vectorized
     if vectorized:
@@ -71,29 +70,25 @@ def _make_gated_delta_kernel(has_mask=False, vectorized=False):
         auto beta_ = beta + b_idx * T * Hv;
 
         for (int t = 0; t < T; ++t) {{
-          if ({mask_source}) {{
-            float kv_mem = 0.0f;
-            for (int i = 0; i < n_per_t; ++i) {{
-              auto s_idx = n_per_t * dk_idx + i;
-              state[i] = state[i] * {g_access};
-              kv_mem += state[i] * k_[s_idx];
-            }}
-            kv_mem = simd_sum(kv_mem);
+          float kv_mem = 0.0f;
+          for (int i = 0; i < n_per_t; ++i) {{
+            auto s_idx = n_per_t * dk_idx + i;
+            state[i] = state[i] * {g_access};
+            kv_mem += state[i] * k_[s_idx];
+          }}
+          kv_mem = simd_sum(kv_mem);
 
-            auto delta = (v_[dv_idx] - kv_mem) * beta_[hv_idx];
+          auto delta = (v_[dv_idx] - kv_mem) * beta_[hv_idx];
 
-            float out = 0.0f;
-            for (int i = 0; i < n_per_t; ++i) {{
-              auto s_idx = n_per_t * dk_idx + i;
-              state[i] = state[i] + k_[s_idx] * delta;
-              out += state[i] * q_[s_idx];
-            }}
-            out = simd_sum(out);
-            if (thread_index_in_simdgroup == 0) {{
-              y[dv_idx] = static_cast<InT>(out);
-            }}
-          }} else {{
-            y[dv_idx] = static_cast<InT>(0);
+          float out = 0.0f;
+          for (int i = 0; i < n_per_t; ++i) {{
+            auto s_idx = n_per_t * dk_idx + i;
+            state[i] = state[i] + k_[s_idx] * delta;
+            out += state[i] * q_[s_idx];
+          }}
+          out = simd_sum(out);
+          if (thread_index_in_simdgroup == 0) {{
+            y[dv_idx] = static_cast<InT>(out);
           }}
           // Increment data pointers to next time step
           q_ += Hk * Dk;
@@ -108,26 +103,16 @@ def _make_gated_delta_kernel(has_mask=False, vectorized=False):
           o_state[s_idx] = static_cast<StT>(state[i]);
         }}
     """
-    inputs = ["q", "k", "v", "g", "beta", "state_in", "T"]
-    if has_mask:
-        inputs.append("mask")
-
-    suffix = ""
-    if vectorized:
-        suffix += "_vec"
-    if has_mask:
-        suffix += "_mask"
-
     return mx.fast.metal_kernel(
-        name=f"gated_delta_step{suffix}",
-        input_names=inputs,
+        name="gated_delta_step_vec" if vectorized else "gated_delta_step",
+        input_names=["q", "k", "v", "g", "beta", "state_in", "T"],
         output_names=["y", "state_out"],
         source=source,
     )
 
 
 def _make_gated_delta_kernel_xtree():
-    """Scalar-gate, unmasked kernel with an explicitly-written reduction.
+    """Scalar-gate kernel with an explicitly-written reduction.
 
     This is the unpacked comparator for the packed kernel: it replaces the
     two simd_sum calls with the ascending butterfly (shuffle_xor 1,2,4,8,16)
@@ -135,7 +120,7 @@ def _make_gated_delta_kernel_xtree():
     rather than of the simd_sum lowering. On current Apple GPUs this is the
     same tree simd_sum lowers to, so it is bit-identical to the generic
     kernel there. Only shapes eligible for the packed kernel ever run it;
-    masked, vector-gate and Dk != 128 paths keep the original kernels.
+    vector-gate and Dk != 128 paths keep the original kernels.
     """
     if not mx.metal.is_available():
         return None
@@ -348,12 +333,8 @@ def _make_gated_delta_packed_kernel():
     )
 
 
-_gated_delta_kernel = _make_gated_delta_kernel(has_mask=False, vectorized=False)
-_gated_delta_kernel_masked = _make_gated_delta_kernel(has_mask=True, vectorized=False)
-_gated_delta_kernel_vec = _make_gated_delta_kernel(has_mask=False, vectorized=True)
-_gated_delta_kernel_vec_masked = _make_gated_delta_kernel(
-    has_mask=True, vectorized=True
-)
+_gated_delta_kernel = _make_gated_delta_kernel()
+_gated_delta_kernel_vec = _make_gated_delta_kernel(vectorized=True)
 _gated_delta_kernel_xtree = _make_gated_delta_kernel_xtree()
 _gated_delta_kernel_packed = _make_gated_delta_packed_kernel()
 
@@ -365,7 +346,6 @@ def _gated_delta_kernel_impl(
     g: mx.array,
     beta: mx.array,
     state: mx.array,
-    mask: Optional[mx.array] = None,
     *,
     allow_packed: bool,
 ) -> Tuple[mx.array, mx.array]:
@@ -377,35 +357,22 @@ def _gated_delta_kernel_impl(
     # The packed kernel gives each lane Dk/4 state elements and packs 32/4
     # value rows into a SIMD-group, so it needs Dk == 128 and Dv divisible by
     # 8. It is otherwise generic in B, Hk, Hv and the input element type.
-    # Vector gating and padding masks keep the original kernels untouched.
+    # Vector gating keeps the original kernels untouched.
     packed_eligible = (
-        mask is None
-        and g.ndim == 3
+        g.ndim == 3
         and Dk == 128
         and Dv % 8 == 0
         and g.dtype == mx.float32
         and state.dtype == mx.float32
     )
 
+    inputs = [q, k, v, g, beta, state, T]
     if packed_eligible and allow_packed and _ENABLE_GDN_PACKED:
         kernel = _gated_delta_kernel_packed
-        inputs = [q, k, v, g, beta, state, T]
         grid = (32, Dv // 8, B * Hv)
         threadgroup = (32, 2, 1)
-    elif g.ndim == 4:
-        kernel = _gated_delta_kernel_vec
-        inputs = [q, k, v, g, beta, state, T]
-        if mask is not None:
-            kernel = _gated_delta_kernel_vec_masked
-            inputs.append(mask)
-        grid = (32, Dv, B * Hv)
-        threadgroup = (32, 4, 1)
     else:
-        kernel = _gated_delta_kernel
-        inputs = [q, k, v, g, beta, state, T]
-        if mask is not None:
-            kernel = _gated_delta_kernel_masked
-            inputs.append(mask)
+        kernel = _gated_delta_kernel_vec if g.ndim == 4 else _gated_delta_kernel
         grid = (32, Dv, B * Hv)
         threadgroup = (32, 4, 1)
 
@@ -433,7 +400,6 @@ def gated_delta_kernel_xtree(
     g: mx.array,
     beta: mx.array,
     state: mx.array,
-    mask: Optional[mx.array] = None,
 ) -> Tuple[mx.array, mx.array]:
     """Explicit-tree comparator for the packed kernel (test use).
 
@@ -441,7 +407,6 @@ def gated_delta_kernel_xtree(
     the packed kernel uses, defining its bitwise contract independently of
     the simd_sum lowering.
     """
-    assert mask is None
     B, T, Hk, Dk = k.shape
     Hv, Dv = v.shape[2:]
     return _gated_delta_kernel_xtree(
@@ -468,10 +433,9 @@ def gated_delta_kernel_unpacked(
     g: mx.array,
     beta: mx.array,
     state: mx.array,
-    mask: Optional[mx.array] = None,
 ) -> Tuple[mx.array, mx.array]:
     """Run the original one-value-row-per-SIMD-group kernel."""
-    return _gated_delta_kernel_impl(q, k, v, g, beta, state, mask, allow_packed=False)
+    return _gated_delta_kernel_impl(q, k, v, g, beta, state, allow_packed=False)
 
 
 def gated_delta_kernel(
@@ -481,6 +445,5 @@ def gated_delta_kernel(
     g: mx.array,
     beta: mx.array,
     state: mx.array,
-    mask: Optional[mx.array] = None,
 ) -> Tuple[mx.array, mx.array]:
-    return _gated_delta_kernel_impl(q, k, v, g, beta, state, mask, allow_packed=True)
+    return _gated_delta_kernel_impl(q, k, v, g, beta, state, allow_packed=True)

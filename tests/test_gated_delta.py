@@ -38,8 +38,8 @@ class TestGatedDelta(unittest.TestCase):
             raise unittest.SkipTest("gated delta kernels are GPU only")
         gated_delta._ENABLE_GDN_PACKED = False
         args = self._inputs(1, 64, 16, 32, 128, 128, mx.bfloat16)
-        y1, s1 = gated_delta_kernel(*args, None)
-        y2, s2 = gated_delta_kernel_unpacked(*args, None)
+        y1, s1 = gated_delta_kernel(*args)
+        y2, s2 = gated_delta_kernel_unpacked(*args)
         mx.eval(y1, s1, y2, s2)
         self.assertTrue(mx.array_equal(y1, y2))
         self.assertTrue(mx.array_equal(s1, s2))
@@ -75,8 +75,8 @@ class TestGatedDelta(unittest.TestCase):
             for T in (1, 7, 64, 257):  # decode, ragged, aligned, spilling
                 with self.subTest(B=B, Hk=Hk, Hv=Hv, Dv=Dv, dtype=dtype, T=T):
                     args = self._inputs(B, T, Hk, Hv, Dk, Dv, dtype)
-                    y_p, s_p = gated_delta_kernel(*args, None)
-                    y_x, s_x = gated_delta_kernel_xtree(*args, None)
+                    y_p, s_p = gated_delta_kernel(*args)
+                    y_x, s_x = gated_delta_kernel_xtree(*args)
                     mx.eval(y_p, s_p, y_x, s_x)
                     # The packed kernel reproduces the comparator's explicit
                     # reduction tree, so this holds on any device
@@ -89,8 +89,8 @@ class TestGatedDelta(unittest.TestCase):
             raise unittest.SkipTest("gated delta kernels are GPU only")
 
         q, k, v, g, beta, state = self._inputs(1, 64, 16, 32, 128, 128, mx.bfloat16)
-        y_p, s_p = gated_delta_kernel(q, k, v, g, beta, state, None)
-        y_r, s_r = gated_delta_ops(q, k, v, g, beta, state, None)
+        y_p, s_p = gated_delta_kernel(q, k, v, g, beta, state)
+        y_r, s_r = gated_delta_ops(q, k, v, g, beta, state)
         mx.eval(y_p, s_p, y_r, s_r)
         self.assertLess(_rel_l2(y_p, y_r), 2e-3)
         self.assertLess(_rel_l2(s_p, s_r), 2e-3)
@@ -104,27 +104,11 @@ class TestGatedDelta(unittest.TestCase):
         if mx.default_device() != mx.gpu:
             raise unittest.SkipTest("gated delta kernels are GPU only")
         args = self._inputs(1, 257, 16, 32, 128, 128, mx.bfloat16)
-        y_x, s_x = gated_delta_kernel_xtree(*args, None)
-        y_u, s_u = gated_delta_kernel_unpacked(*args, None)
+        y_x, s_x = gated_delta_kernel_xtree(*args)
+        y_u, s_u = gated_delta_kernel_unpacked(*args)
         mx.eval(y_x, s_x, y_u, s_u)
         self.assertTrue(mx.array_equal(y_x, y_u))
         self.assertTrue(mx.array_equal(s_x, s_u))
-
-    def test_masked_generic_matches_ops_reference(self):
-        if mx.default_device() != mx.gpu:
-            raise unittest.SkipTest("gated delta kernels are GPU only")
-        q, k, v, g, beta, state = self._inputs(2, 33, 8, 16, 128, 128, mx.bfloat16)
-        mask = mx.arange(33)[None] < mx.array([[29], [17]])
-        y_k, s_k = gated_delta_kernel(q, k, v, g, beta, state, mask)
-        y_r, s_r = gated_delta_ops(q, k, v, g, beta, state, mask)
-        mx.eval(y_k, s_k, y_r, s_r)
-        # Outputs at padded positions are unspecified (the kernel zeros
-        # them, the ops reference does not); compare valid positions only.
-        valid = mask[..., None, None]
-        y_k = mx.where(valid, y_k, 0)
-        y_r = mx.where(valid, y_r, 0)
-        self.assertLess(_rel_l2(y_k, y_r), 2e-3)
-        self.assertLess(_rel_l2(s_k, s_r), 2e-3)
 
     def test_vector_gate_generic_matches_ops_reference(self):
         if mx.default_device() != mx.gpu:
@@ -132,8 +116,8 @@ class TestGatedDelta(unittest.TestCase):
         q, k, v, _, beta, state = self._inputs(1, 65, 4, 8, 128, 128, mx.bfloat16)
         g = mx.exp(-mx.random.uniform(shape=(1, 65, 8, 128)) * 0.2).astype(mx.float32)
         mx.eval(g)
-        y_k, s_k = gated_delta_kernel(q, k, v, g, beta, state, None)
-        y_r, s_r = gated_delta_ops(q, k, v, g, beta, state, None)
+        y_k, s_k = gated_delta_kernel(q, k, v, g, beta, state)
+        y_r, s_r = gated_delta_ops(q, k, v, g, beta, state)
         mx.eval(y_k, s_k, y_r, s_r)
         self.assertLess(_rel_l2(y_k, y_r), 2e-3)
         self.assertLess(_rel_l2(s_k, s_r), 2e-3)
@@ -142,8 +126,8 @@ class TestGatedDelta(unittest.TestCase):
         if mx.default_device() != mx.gpu:
             raise unittest.SkipTest("gated delta kernels are GPU only")
         q, k, v, g, beta, state = self._inputs(1, 65, 4, 8, 64, 64, mx.bfloat16)
-        y_k, s_k = gated_delta_kernel(q, k, v, g, beta, state, None)
-        y_r, s_r = gated_delta_ops(q, k, v, g, beta, state, None)
+        y_k, s_k = gated_delta_kernel(q, k, v, g, beta, state)
+        y_r, s_r = gated_delta_ops(q, k, v, g, beta, state)
         mx.eval(y_k, s_k, y_r, s_r)
         self.assertLess(_rel_l2(y_k, y_r), 2e-3)
         self.assertLess(_rel_l2(s_k, s_r), 2e-3)
@@ -154,17 +138,8 @@ class TestGatedDelta(unittest.TestCase):
 
         # Dk != 128 must take the general kernel and stay exact against it.
         q, k, v, g, beta, state = self._inputs(1, 32, 4, 8, 64, 64, mx.bfloat16)
-        y_p, s_p = gated_delta_kernel(q, k, v, g, beta, state, None)
-        y_u, s_u = gated_delta_kernel_unpacked(q, k, v, g, beta, state, None)
-        mx.eval(y_p, s_p, y_u, s_u)
-        self.assertTrue(mx.array_equal(y_p, y_u))
-        self.assertTrue(mx.array_equal(s_p, s_u))
-
-        # A padding mask also forces the general kernel.
-        q, k, v, g, beta, state = self._inputs(1, 16, 16, 32, 128, 128, mx.bfloat16)
-        mask = mx.ones((1, 16), dtype=mx.bool_)
-        y_p, s_p = gated_delta_kernel(q, k, v, g, beta, state, mask)
-        y_u, s_u = gated_delta_kernel_unpacked(q, k, v, g, beta, state, mask)
+        y_p, s_p = gated_delta_kernel(q, k, v, g, beta, state)
+        y_u, s_u = gated_delta_kernel_unpacked(q, k, v, g, beta, state)
         mx.eval(y_p, s_p, y_u, s_u)
         self.assertTrue(mx.array_equal(y_p, y_u))
         self.assertTrue(mx.array_equal(s_p, s_u))

@@ -59,7 +59,6 @@ def _gated_delta_step_ops(
     g: mx.array,
     beta: mx.array,
     state: mx.array,
-    mask: Optional[mx.array] = None,
 ) -> Tuple[mx.array, mx.array]:
     """
     Ops-based reference implementation for a single recurrent step.
@@ -76,7 +75,6 @@ def _gated_delta_step_ops(
     """
 
     # Decay
-    old_state = state
     if g.ndim == 2:
         decay = g[..., None, None]
     elif g.ndim == 3:
@@ -89,10 +87,6 @@ def _gated_delta_step_ops(
     state = state + k[..., None, :] * delta[..., None]
     # Output projection along key dim with q
     y = (state * q[..., None, :]).sum(axis=-1)  # [B, H, Dv]
-
-    if mask is not None:
-        mask = mx.expand_dims(mask, axis=(1, 2, 3))
-        state = mx.where(mask, state, old_state)
     return y.astype(q.dtype), state
 
 
@@ -103,7 +97,6 @@ def gated_delta_ops(
     g: mx.array,
     beta: mx.array,
     state: Optional[mx.array] = None,
-    mask: Optional[mx.array] = None,
 ) -> Tuple[mx.array, mx.array]:
     """
     Ops-based reference implementation for prompt prefill (sequential loop).
@@ -137,7 +130,6 @@ def gated_delta_ops(
             g[:, t],
             beta[:, t],
             state,
-            None if mask is None else mask[:, t],
         )
         ys.append(y)
     y = mx.stack(ys, axis=1)
@@ -153,7 +145,6 @@ def gated_delta_update(
     A_log: mx.array,
     dt_bias: mx.array,
     state: Optional[mx.array] = None,
-    mask: Optional[mx.array] = None,
     *,
     use_kernel: bool = True,
     lower_bound: float | None = None,
@@ -185,8 +176,8 @@ def gated_delta_update(
         or k.shape[-1] < 32
         or k.shape[-1] % 32 != 0
     ):
-        return gated_delta_ops(q, k, v, g, beta, state, mask)
-    return gated_delta_kernel(q, k, v, g, beta, state, mask)
+        return gated_delta_ops(q, k, v, g, beta, state)
+    return gated_delta_kernel(q, k, v, g, beta, state)
 
 
 @mx.compile
@@ -196,19 +187,11 @@ def compute_dt(dt, dt_bias, time_step_limit):
     return mx.clip(dt, time_step_limit[0], time_step_limit[1])
 
 
-def segsum(x, mask=None):
+def segsum(x):
     l = x.shape[-1]
-    if mask is not None:
-        mask = mx.expand_dims(mask, 1)
-        x = x * mask
     x = mx.repeat(x[..., None], l, axis=-1)
     x = mx.tril(x, -1)
-    x_segsum = mx.cumsum(x, axis=-2)
-    if mask is not None:
-        x_segsum = mx.where(
-            mask[..., None, :] * mask[..., None], x_segsum, -float("inf")
-        )
-    return x_segsum
+    return mx.cumsum(x, axis=-2)
 
 
 def ssm_attn(
@@ -221,8 +204,6 @@ def ssm_attn(
     dt_bias: mx.array,
     state: Optional[mx.array] = None,
     time_step_limit: Tuple[float, float] = (0.001, 100.0),
-    mask: Optional[mx.array] = None,
-    lengths: Optional[mx.array] = None,
     step: int = 256,
 ) -> Tuple[mx.array, mx.array]:
     """SSD-SSM forward pass.
@@ -236,8 +217,6 @@ def ssm_attn(
         D: Residual connection.
         dt_bias: Bias for time deltas of shape (num_heads,).
         time_step_limit: Minimum and maximum value for time deltas.
-        mask: Optional multiplicative mask.
-        lengths: Optional lenghts of sequences, assumed to be the full length if unspecified.
         step: Step size for processing x.
 
     Code modified from
@@ -251,31 +230,23 @@ def ssm_attn(
     repeats = h // g
     A = -mx.exp(A_log).astype(dt.dtype)
     dtA = dt * A.reshape(1, 1, -1)
-    if mask is not None:
-        dtA = dtA * mask[..., None]
     dtx = dt.reshape(b, l, h, 1) * x
 
-    def _step(dtx, dtA, B, C, state, mask):
+    def _step(dtx, dtA, B, C, state):
         s = dtx.shape[1]
         B = mx.transpose(B, (0, 2, 3, 1))
 
         CB = mx.swapaxes(C, 1, 2) @ B
         CB = mx.repeat(CB, repeats, axis=1)
 
-        decay = mx.exp(segsum(dtA.swapaxes(1, 2), mask=mask))
+        decay = mx.exp(segsum(dtA.swapaxes(1, 2)))
 
         surrogate_attention_matrix = mx.tril(CB * decay, 0)
 
         y = surrogate_attention_matrix @ dtx.swapaxes(1, 2)
         y = mx.swapaxes(y, 1, 2)
 
-        if lengths is not None:
-            pos = mx.maximum(mx.minimum(lengths, step) - 1, 0)
-            pos = mx.expand_dims(pos, (1, 2, 3))
-            decay = mx.take_along_axis(decay, pos, axis=2)
-        else:
-            decay = decay[:, :, -1:, :]
-
+        decay = decay[:, :, -1:, :]
         decay = decay.transpose(0, 3, 1, 2)
         B = mx.repeat(B, h // g, axis=1).swapaxes(2, 3)
         dtxdecay = dtx * decay
@@ -291,10 +262,6 @@ def ssm_attn(
                 (state.reshape((b, 1, g, repeats, dh, d)) @ C).squeeze(-1).flatten(2, 3)
             )
             y += exp_dtA_cumsum[..., None] * y_prev
-        if lengths is not None and state is not None:
-            next_state = mx.where(
-                mx.expand_dims(lengths < 0, (1, 2, 3)), state, next_state
-            )
 
         return y.astype(x.dtype), next_state
 
@@ -306,10 +273,7 @@ def ssm_attn(
             B[:, i : i + step],
             C[:, i : i + step],
             state,
-            None if mask is None else mask[..., i : i + step],
         )
-        if lengths is not None:
-            lengths = lengths - step
         ys.append(y)
     y = mx.concatenate(ys, axis=1) + x * D.reshape(1, 1, h, 1)
     return y, state
@@ -325,8 +289,6 @@ def ssm_update(
     dt_bias: mx.array,
     state: Optional[mx.array] = None,
     time_step_limit: Tuple[float, float] = (0.001, 100.0),
-    mask: Optional[mx.array] = None,
-    lengths: Optional[mx.array] = None,
 ):
     seq_len = hidden_states.shape[1]
     if (
@@ -345,8 +307,6 @@ def ssm_update(
             dt_bias,
             state,
             time_step_limit,
-            mask=mask,
-            lengths=lengths,
         )
     else:
         return ssm_update_kernel(

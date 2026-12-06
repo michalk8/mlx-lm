@@ -201,7 +201,6 @@ def recurrent_gla(
     *,
     scale: float,
     h: Optional[mx.array] = None,
-    mask: Optional[mx.array] = None,
     chunk: int = 128,
 ) -> Tuple[mx.array, mx.array]:
     """
@@ -215,10 +214,6 @@ def recurrent_gla(
 
     so each block of ``C`` steps is one decay-weighted causal attention plus one
     state carry, both matmuls.
-
-    Args:
-        mask (mx.array, optional): A ``[B, L]`` validity mask. Padded positions
-          contribute no ``k v^T`` and do not decay the state.
     """
     B, H, L, K = q.shape
     V = v.shape[-1]
@@ -230,10 +225,7 @@ def recurrent_gla(
     if L == 1:
         exp_g = mx.exp(g)[:, None, None].astype(h.dtype)
         y, h_t = _recurrent_gla_step(q * scale, k, v, h, exp_g)
-        if mask is None:
-            return y, h_t
-        keep = mask[:, 0][:, None, None, None]
-        return mx.where(keep, y, 0), mx.where(keep, h_t, h)
+        return y, h_t
 
     # exp(|g| C / 2) must stay in float32 and |g| < 1, so 176 is the ceiling.
     C = min(chunk, L, 128)
@@ -241,10 +233,7 @@ def recurrent_gla(
     pad = n_chunks * C - L
 
     # Rank counts valid positions, so padding neither contributes nor decays.
-    if mask is None:
-        m = (mx.arange(n_chunks * C) < L).astype(mx.float32)[None]
-    else:
-        m = mx.pad(mask.astype(mx.float32), [(0, 0), (0, pad)])
+    m = (mx.arange(n_chunks * C) < L).astype(mx.float32)[None]
     if pad:
         pad_width = [(0, 0), (0, 0), (0, pad), (0, 0)]
         q = mx.pad(q, pad_width)

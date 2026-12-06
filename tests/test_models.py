@@ -5935,88 +5935,6 @@ class TestModels(unittest.TestCase):
                     mx.allclose(out_state, out_state_c, atol=1e-4, rtol=1e-4)
                 )
 
-    def test_ssm_masked(self):
-        batch_size = 1
-        n_group = 1
-        num_heads = 48
-        head_dim = 64
-        state_dim = 128
-        seq_len = 4
-        pad = 2
-
-        hidden_states = mx.random.normal(
-            shape=(batch_size, seq_len + pad, num_heads, head_dim)
-        )
-        B = mx.random.normal(shape=(batch_size, seq_len + pad, n_group, state_dim))
-        C = mx.random.normal(shape=(batch_size, seq_len + pad, n_group, state_dim))
-        dt = mx.random.normal(shape=(batch_size, seq_len + pad, num_heads))
-        dt_bias = mx.random.normal(shape=(num_heads,))
-        A_log = mx.random.normal(shape=(num_heads,))
-        D = mx.random.normal(shape=(num_heads,))
-        out, out_state = ssm_attn(
-            hidden_states[:, pad:],
-            A_log,
-            B[:, pad:],
-            C[:, pad:],
-            D,
-            dt[:, pad:],
-            dt_bias,
-        )
-        mask = mx.array([[False] * pad + [True] * seq_len])
-        out_m, out_state_m = ssm_attn(
-            hidden_states, A_log, B, C, D, dt, dt_bias, mask=mask
-        )
-        out_m = out_m[:, pad:]
-        self.assertTrue(mx.allclose(out, out_m, atol=1e-4, rtol=1e-4))
-        self.assertTrue(mx.allclose(out_state, out_state_m, atol=1e-4, rtol=1e-4))
-
-    def test_ssm_right_pad(self):
-        batch_size = 1
-        n_group = 1
-        num_heads = 48
-        head_dim = 64
-        state_dim = 128
-        seq_len = 4
-        pad = 2
-
-        hidden_states = mx.random.normal(
-            shape=(batch_size, seq_len + pad, num_heads, head_dim)
-        )
-        B = mx.random.normal(shape=(batch_size, seq_len + pad, n_group, state_dim))
-        C = mx.random.normal(shape=(batch_size, seq_len + pad, n_group, state_dim))
-        dt = mx.random.normal(shape=(batch_size, seq_len + pad, num_heads))
-        dt_bias = mx.random.normal(shape=(num_heads,))
-        A_log = mx.random.normal(shape=(num_heads,))
-        D = mx.random.normal(shape=(num_heads,))
-        state = mx.random.normal(shape=(batch_size, num_heads, head_dim, state_dim))
-        out, out_state = ssm_attn(
-            hidden_states[:, :-pad],
-            A_log,
-            B[:, :-pad],
-            C[:, :-pad],
-            D,
-            dt[:, :-pad],
-            dt_bias,
-            state,
-        )
-        mask = mx.array([[True] * seq_len + [False] * pad])
-        lengths = mx.array([seq_len])
-        out_m, out_state_m = ssm_attn(
-            hidden_states,
-            A_log,
-            B,
-            C,
-            D,
-            dt,
-            dt_bias,
-            state,
-            mask=mask,
-            lengths=lengths,
-        )
-        out_m = out_m[:, :-pad]
-        self.assertTrue(mx.allclose(out, out_m, atol=1e-4, rtol=1e-4))
-        self.assertTrue(mx.allclose(out_state, out_state_m, atol=1e-4, rtol=1e-4))
-
     def test_gated_delta(self):
         mx.random.seed(0)
         for B in [1, 2]:
@@ -6203,40 +6121,6 @@ class TestModels(unittest.TestCase):
 
             self.assertTrue(mx.allclose(state_lo, state_ref, rtol=0.05, atol=0.01))
             self.assertTrue(mx.allclose(y_lo, y_ref, rtol=0.05, atol=0.01))
-
-    def test_gated_delta_masked(self):
-        B = 1
-        T = 3
-        Hk = 16
-        Hv = 32
-        Dk = 128
-        Dv = 128
-
-        mx.random.seed(0)
-        q = mx.random.normal(shape=(B, T, Hk, Dk))
-        k = mx.random.normal(shape=(B, T, Hk, Dk))
-        v = mx.random.normal(shape=(B, T, Hv, Dv))
-        g = mx.random.normal(shape=(B, T, Hv))
-        beta = mx.random.normal(shape=(B, T, Hv))
-        state = mx.random.normal(shape=(B, Hv, Dk, Dv))
-
-        for s, e, mask in [
-            (1, 3, mx.array([[False, True, True]])),
-            (0, 2, mx.array([[True, True, False]])),
-        ]:
-            y_gt, st_gt = gated_delta_ops(
-                q[:, s:e],
-                k[:, s:e],
-                v[:, s:e],
-                g[:, s:e],
-                beta[:, s:e],
-                state,
-            )
-            for fn in [gated_delta_ops, gated_delta_kernel]:
-                y, st = fn(q, k, v, g, beta, state, mask)
-                y = y[:, s:e]
-                self.assertTrue(mx.allclose(y, y_gt, rtol=1e-4, atol=1e-4))
-                self.assertTrue(mx.allclose(st, st_gt, rtol=1e-4, atol=1e-3))
 
     def _spark2_5_args(self, **overrides):
         from mlx_lm.models import spark2_5

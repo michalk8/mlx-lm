@@ -80,7 +80,7 @@ class MambaBlock(nn.Module):
     def _process_sequence(
         self, x: mx.array, *, conv_cache: mx.array, state_cache: mx.array
     ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
-        B, T, D = x.shape
+        _, L, _ = x.shape
         xz = self.in_proj(x)
         x, z = xz.split(indices_or_sections=2, axis=-1)
         K = self.conv_kernel_size
@@ -91,7 +91,7 @@ class MambaBlock(nn.Module):
         A = -mx.exp(self.A_log)
         current_state = state_cache
         y = []
-        for t in range(T):
+        for t in range(L):
             y_t, current_state = self.ssm_step(x[:, t], A, current_state)
             y.append(y_t)
         y = mx.stack(y, axis=1)

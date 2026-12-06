@@ -1146,11 +1146,11 @@ class BatchResponse:
     A data object to hold a batch generation response.
 
     Args:
-        texts (List[str]): The generated text for each prompt.
+        texts (list[str]): The generated text for each prompt.
         stats (BatchStats): Statistics about the generation.
-        token_ids (Optional[List[List[int]]]): The generated token IDs for each
+        token_ids (list[list[int]] | None): The generated token IDs for each
             prompt. Only present when ``return_token_ids=True``.
-        logprobs (Optional[List[List[float]]]): The per-token log-probabilities
+        logprobs (list[list[float]] | None): The per-token log-probabilities
             of the sampled tokens for each prompt. Only present when
             ``return_logprobs=True``.
     """
@@ -1180,8 +1180,8 @@ def batch_generate(
     Args:
         model (nn.Module): The language model.
         tokenizer (PreTrainedTokenizer): The tokenizer.
-        prompts (List[List[int]]): The input prompts.
-        max_tokens (Union[int, List[int]]): Maximum number of output tokens.
+        prompts (list[list[int]]): The input prompts.
+        max_tokens (int | list[int]): Maximum number of output tokens.
             This can be per prompt if a list is provided.
         verbose (bool): If ``True``, print tokens and timing information.
             Default: ``False``.
@@ -1191,7 +1191,7 @@ def batch_generate(
             sampled token for each generated token. Default: ``False``.
         sampler (Sampler, optional): A sampler for sampling a token from log
             probabilities. Default: ``None``.
-        logits_processors (List[LogitsProcessor], optional): Logits processors
+        logits_processors (list[LogitsProcessor], optional): Logits processors
             applied to every sequence. Default: ``None``.
         max_kv_size (int, optional): Maximum KV cache length. Default: ``None``.
         kwargs: The remaining options get passed to

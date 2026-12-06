@@ -27,9 +27,6 @@ class GPTJModel(nn.Module):
         self.ln_f = nn.LayerNorm(self.embed_dim, eps=args.layer_norm_epsilon)
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
-
-        batch_size, input_length = inputs.shape
-
         hidden_states = self.wte(inputs)
 
         mask = cache[0].make_mask()

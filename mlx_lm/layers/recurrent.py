@@ -165,7 +165,7 @@ def gated_delta_update(
     else:
         g = compute_lower_bound_g(A_log, a, dt_bias, lower_bound)
     if state is None:
-        B, _, Hk, Dk = q.shape
+        B, _, _, Dk = q.shape
         Hv, Dv = v.shape[-2:]
         state = mx.zeros((B, Hv, Dv, Dk), dtype=mx.float32)
 

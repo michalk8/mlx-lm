@@ -42,7 +42,6 @@ class Conv1d(nn.Module):
         self.bias = mx.zeros((channels,))
 
     def __call__(self, x: mx.array, *, cache: mx.array) -> tuple[mx.array, mx.array]:
-        B, L, C = x.shape
         groups, K, _ = self.weight.shape
 
         x = mx.concatenate([cache, x], axis=1)

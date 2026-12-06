@@ -26,7 +26,7 @@ class GPTBigCodeModel(nn.Module):
         self.ln_f = nn.LayerNorm(args.n_embd, eps=args.layer_norm_epsilon)
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
-        B, L = inputs.shape
+        _, L = inputs.shape
 
         hidden_states = self.wte(inputs)
 

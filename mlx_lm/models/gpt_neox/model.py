@@ -29,8 +29,6 @@ class GPTNeoXModel(nn.Module):
         self.final_layer_norm = nn.LayerNorm(self.hidden_size, eps=self.layer_norm_eps)
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
-        _, L = inputs.shape
-
         hidden_states = self.embed_in(inputs)
 
         mask = cache[0].make_mask()

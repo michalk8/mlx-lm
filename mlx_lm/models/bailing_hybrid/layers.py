@@ -200,7 +200,7 @@ def recurrent_gla(
     g: mx.array,
     *,
     scale: float,
-    h: Optional[mx.array] = None,
+    h: mx.array,
     chunk: int = 128,
 ) -> Tuple[mx.array, mx.array]:
     """
@@ -215,12 +215,8 @@ def recurrent_gla(
     so each block of ``C`` steps is one decay-weighted causal attention plus one
     state carry, both matmuls.
     """
-    B, H, L, K = q.shape
-    V = v.shape[-1]
+    _, H, L, _ = q.shape
     out_dtype = q.dtype
-    if h is None:
-        # Hold the state in float32, as the reference does.
-        h = mx.zeros((B, H, K, V), dtype=mx.float32)
 
     if L == 1:
         exp_g = mx.exp(g)[:, None, None].astype(h.dtype)

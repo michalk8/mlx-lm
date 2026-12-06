@@ -101,7 +101,7 @@ class Attention(nn.Module):
         return self.o_proj(out)
 
     def _custom_convolution(self, u, weights, state):
-        B, H, L, D = u.shape
+        _, H, L, _ = u.shape
         weights = weights.reshape((1, H, self.conv_window, 1, 1))
         w0 = weights[:, :, 0]
         w1 = weights[:, :, 1]

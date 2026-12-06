@@ -29,8 +29,6 @@ class PlamoModel(nn.Module):
         self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def __call__(self, inputs: mx.array, *, cache: ModelCacheHandle) -> mx.array:
-        batch_size, seq_length = inputs.shape
-
         h = self.embed_tokens(inputs)
 
         out = self.layers(

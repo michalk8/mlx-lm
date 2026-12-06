@@ -30,7 +30,6 @@ class Model(BaseModel):
     ) -> mx.array:
         if cache is None:
             cache = self.transient_cache(inputs)
-        B, T = inputs.shape
 
         x = self.backbone(inputs, cache=cache)
 

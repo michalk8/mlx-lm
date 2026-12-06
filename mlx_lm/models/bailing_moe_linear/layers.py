@@ -153,16 +153,16 @@ def recurrent_gla(
     v: mx.array,
     g: mx.array,
     scale: float,
-    h: Optional[mx.array] = None,
-) -> mx.array:
+    h: mx.array,
+) -> tuple[mx.array, mx.array]:
     """
     Recurrence per (b, h):
         h_t = h_{t-1} * exp(g_t)
         h_t = h_t + k_t^T @ v_t
         y_t = (q_t @ h_t) * scale
-    Returns y with shape [B, H, T, Dv].
+    Returns y with shape [B, H, L, Dv], and the state.
     """
-    B, Hq, L, K = q.shape
+    _, _, L, _ = q.shape
 
     outputs = []
     exp_g = mx.exp(g)[:, None, None].astype(q.dtype)
@@ -171,11 +171,7 @@ def recurrent_gla(
         q_t = q[:, :, t : t + 1]
         k_t = k[:, :, t : t + 1]
         v_t = v[:, :, t : t + 1]
-        h_up = k_t.transpose(0, 1, 3, 2) @ v_t
-        if h is not None:
-            h = h * exp_g + h_up
-        else:
-            h = h_up
+        h = h * exp_g + k_t.transpose(0, 1, 3, 2) @ v_t
         o_t = q_t @ h
         outputs.append(o_t)
 

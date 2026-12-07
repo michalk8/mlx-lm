@@ -444,6 +444,30 @@ class TestGenerate(unittest.TestCase):
         )
         self.assertEqual(response.token_ids, [[1, 1], [1, 1]])
 
+    def test_batch_generate_stops_a_sequence_at_eos(self):
+        prompts = [[1, 2, 3], [4, 5, 6, 7]]
+        eos = next(iter(self.tokenizer.eos_token_ids))
+
+        def third_is_eos(tokens: mx.array, logits: mx.array) -> mx.array:
+            # The first prompt's third new token, after 3 + 2 tokens.
+            if tokens[0].item() == 1 and tokens.size == 5:
+                return logits.at[..., eos].add(1e4)
+            return logits
+
+        response = batch_generate(
+            self.model,
+            self.tokenizer,
+            prompts,
+            max_tokens=5,
+            logits_processors=[third_is_eos],
+            return_token_ids=True,
+            return_logprobs=True,
+        )
+        # The EOS ends the first, unreturned but counted.
+        self.assertEqual([len(ids) for ids in response.token_ids], [2, 5])
+        self.assertEqual([len(lps) for lps in response.logprobs], [2, 5])
+        self.assertEqual(response.stats.generation_tokens, 3 + 5)
+
     def test_batch_generate_prefix_cache(self):
         prompts = self._chat_prompts()
         prefix_cache = PrefixCache(max_sequences=len(prompts))

@@ -8,7 +8,6 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from typing import (
-    Any,
     Callable,
     Generator,
     List,
@@ -684,7 +683,11 @@ def speculative_generate_step(
         n = 0
         try:
             while True:
-                num_draft = min(max_tokens - ntoks, num_draft_tokens)
+                # -1 sets no maximum.
+                if max_tokens < 0:
+                    num_draft = num_draft_tokens
+                else:
+                    num_draft = min(max_tokens - ntoks, num_draft_tokens)
                 draft_tokens = _draft_generate(draft_y, num_draft)
                 if prev_tokens is not None:
                     prev_tokens = prev_tokens[
@@ -883,31 +886,25 @@ def generate(
     return text
 
 
-def _build_trie(sequences: Sequence[Any]) -> dict:
-    """Build an Aho-Corasick trie from the provided sequences
+def _build_trie(markers: Sequence[str]) -> dict:
+    """Build an Aho-Corasick trie of ``markers``
 
     See https://en.wikipedia.org/wiki/Aho–Corasick_algorithm . Nodes keep their
     depth in ``__depth__``.
     """
     trie = {}
-    for idx, seq in enumerate(sequences):
+    for idx, marker in enumerate(markers):
+        # An empty marker would make the root match every character.
+        if not marker:
+            continue
         node = trie
-        try:
-            for depth, tok in enumerate(seq, 1):
-                node = node.setdefault(tok, {"__depth__": depth})
-            if node is trie:
-                # An empty pattern would make the root match every token.
-                continue
-            node["__match__"] = (tuple(seq), idx)
-        except TypeError:
-            node = node.setdefault(seq, {"__depth__": 1})
-            node["__match__"] = ((seq,), idx)
+        for depth, char in enumerate(marker, 1):
+            node = node.setdefault(char, {"__depth__": depth})
+        node["__match__"] = (tuple(marker), idx)
 
     # BFS to set failure links and propagate matches.
     queue = deque()
-    for key, child in trie.items():
-        if key == "__match__":
-            continue
+    for child in trie.values():
         child["__fail__"] = trie
         queue.append(child)
     while queue:

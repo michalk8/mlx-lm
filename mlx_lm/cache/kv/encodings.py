@@ -7,7 +7,6 @@ from collections.abc import Mapping
 import mlx.core as mx
 
 from mlx_lm.cache.layer_cache import Mask, ShapeDtype
-from mlx_lm.layers.attention import quantized_scaled_dot_product_attention
 
 __all__ = [
     "Encoded",
@@ -157,7 +156,7 @@ class QuantizedEncoding(Encoding):
                 mask=mask,
                 sinks=sinks,
             )
-        return quantized_scaled_dot_product_attention(
+        return _quantized_attention(
             queries,
             keys,
             values,
@@ -222,3 +221,67 @@ class LengthEncodingPolicy(EncodingPolicy):
         if context.longest_since_empty >= self.from_length:
             return self.encoding
         return IdentityEncoding()
+
+
+def _quantized_attention(
+    queries: mx.array,
+    keys: Encoded,
+    values: Encoded,
+    *,
+    scale: float,
+    mask: Mask | None,
+    group_size: int,
+    bits: int,
+    sinks: mx.array | None,
+) -> mx.array:
+    B, n_q_heads, L, D = queries.shape
+    _, n_kv_heads, _, _ = keys[0].shape
+    n_repeats = n_q_heads // n_kv_heads
+
+    queries = queries * scale
+
+    if n_repeats > 1:
+        queries = mx.reshape(queries, (B, n_kv_heads, n_repeats, L, D))
+        keys = tuple(mx.expand_dims(array, axis=-3) for array in keys)
+        values = tuple(mx.expand_dims(array, axis=-3) for array in values)
+
+    scores = mx.quantized_matmul(
+        queries, *keys, transpose=True, group_size=group_size, bits=bits
+    )
+    if mask is not None:
+        if isinstance(mask, str):
+            qL, kL = scores.shape[-2:]
+            q_indices = mx.arange(kL - qL, kL)
+            k_indices = mx.arange(kL)
+            mask = q_indices[:, None] >= k_indices[None]
+        if n_repeats > 1 and mask.ndim > 3:
+            if mask.shape[-3] == n_q_heads:
+                # A mask per query head, grouped like the queries.
+                grouped = (mask.shape[0], n_kv_heads, n_repeats, *mask.shape[-2:])
+                mask = mx.reshape(mask, grouped)
+            else:
+                mask = mx.expand_dims(mask, -3)
+        if mask.dtype == mx.bool_:
+            scores = mx.where(mask, scores, mx.finfo(scores.dtype).min)
+        else:
+            scores += mask
+    if sinks is not None:
+        # A sink is a logit per query head with no value.
+        if n_repeats > 1:
+            sinks = mx.reshape(sinks, (1, n_kv_heads, n_repeats, 1, 1))
+        else:
+            sinks = mx.reshape(sinks, (1, n_q_heads, 1, 1))
+        sinks = mx.broadcast_to(sinks.astype(scores.dtype), (*scores.shape[:-1], 1))
+        scores = mx.concatenate([scores, sinks], axis=-1)
+    scores = mx.softmax(scores, axis=-1, precise=True)
+    if sinks is not None:
+        scores = scores[..., :-1]
+    out = mx.quantized_matmul(
+        scores, *values, transpose=False, group_size=group_size, bits=bits
+    )
+
+    if n_repeats > 1:
+        # The values' width can differ from the keys'.
+        out = mx.reshape(out, (B, n_q_heads, L, -1))
+
+    return out

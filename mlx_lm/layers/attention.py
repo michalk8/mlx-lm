@@ -2,11 +2,9 @@
 
 import math
 from functools import partial
-from typing import Optional
 
 import mlx.core as mx
 import mlx.nn as nn
-from mlx.utils import tree_map
 
 from mlx_lm.kernels.sparse_attention import indexed_attention, supports
 
@@ -17,72 +15,8 @@ __all__ = [
     "blocked_topk",
     "fused_sparse_attention",
     "min_context",
-    "quantized_scaled_dot_product_attention",
     "sparse_attention",
 ]
-
-
-def quantized_scaled_dot_product_attention(
-    queries: mx.array,
-    q_keys: tuple[mx.array, mx.array, mx.array],
-    q_values: tuple[mx.array, mx.array, mx.array],
-    scale: float,
-    mask: Optional[mx.array],
-    group_size: int = 64,
-    bits: int = 8,
-    sinks: mx.array | None = None,
-) -> mx.array:
-    B, n_q_heads, L, D = queries.shape
-    n_kv_heads = q_keys[0].shape[-3]
-    n_repeats = n_q_heads // n_kv_heads
-
-    queries = queries * scale
-
-    if n_repeats > 1:
-        queries = mx.reshape(queries, (B, n_kv_heads, n_repeats, L, D))
-        q_keys = tree_map(lambda x: mx.expand_dims(x, axis=-3), q_keys)
-        q_values = tree_map(lambda x: mx.expand_dims(x, axis=-3), q_values)
-
-    scores = mx.quantized_matmul(
-        queries, *q_keys, transpose=True, group_size=group_size, bits=bits
-    )
-    if mask is not None:
-        if isinstance(mask, str):
-            qL, kL = scores.shape[-2:]
-            q_indices = mx.arange(kL - qL, kL)
-            k_indices = mx.arange(kL)
-            mask = q_indices[:, None] >= k_indices[None]
-        if n_repeats > 1 and mask.ndim > 3:
-            if mask.shape[-3] == n_q_heads:
-                # A mask per query head, grouped like the queries.
-                grouped = (mask.shape[0], n_kv_heads, n_repeats, *mask.shape[-2:])
-                mask = mx.reshape(mask, grouped)
-            else:
-                mask = mx.expand_dims(mask, -3)
-        if mask.dtype == mx.bool_:
-            scores = mx.where(mask, scores, mx.finfo(scores.dtype).min)
-        else:
-            scores += mask
-    if sinks is not None:
-        # A sink is a logit per query head with no value.
-        if n_repeats > 1:
-            sinks = mx.reshape(sinks, (1, n_kv_heads, n_repeats, 1, 1))
-        else:
-            sinks = mx.reshape(sinks, (1, n_q_heads, 1, 1))
-        sinks = mx.broadcast_to(sinks.astype(scores.dtype), (*scores.shape[:-1], 1))
-        scores = mx.concatenate([scores, sinks], axis=-1)
-    scores = mx.softmax(scores, axis=-1, precise=True)
-    if sinks is not None:
-        scores = scores[..., :-1]
-    out = mx.quantized_matmul(
-        scores, *q_values, transpose=False, group_size=group_size, bits=bits
-    )
-
-    if n_repeats > 1:
-        # The values' width can differ from the keys'.
-        out = mx.reshape(out, (B, n_q_heads, L, -1))
-
-    return out
 
 
 class MultiLinear(nn.Module):

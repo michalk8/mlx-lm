@@ -199,7 +199,7 @@ class QSAIndexer(nn.Module):
         # Each new row's block key: the mean of the r rows ending at it, with RoPE
         # at the first of them. Rows before row 0 are zeros: they are in no block.
         window = q_pos[..., None] - (r - 1) + mx.arange(r)
-        window = mx.broadcast_to(window, (B, S, r)).reshape(B, -1, 1)
+        window = window.reshape(B, -1, 1)
         rows = mx.take_along_axis(raw_k, mx.maximum(window, 0), axis=1)
         rows = mx.where(window >= 0, rows, 0).reshape(B, S, r, -1)
         pooled = rows.astype(mx.float32).mean(axis=2).astype(raw_k.dtype)
@@ -218,7 +218,7 @@ class QSAIndexer(nn.Module):
         q = self.rope(q, offset=offset).astype(mx.float32)
 
         # Only blocks fully in the query's past.
-        n_complete = mx.broadcast_to((q_pos + 1) // r, (B, S))
+        n_complete = (q_pos + 1) // r
 
         # Top k of the sum over heads of relu(q.k). Few queries (decode, speculative
         # verify) score all key blocks at once.

@@ -202,11 +202,10 @@ Face Space.
 - Prompt caching
 - A configurable prefill step size
 
-To cap the key-value cache, pass the argument `--max-kv-size n` where `n` can be
-any integer: a layer that would keep more than `n` positions keeps its first 4
-and its most recent ones, `n` in all. Smaller values like `512` will use very
-little RAM but result in worse quality. Larger values like `4096` or higher will
-use more RAM but have better quality.
+To cap the key-value cache, pass `--max-kv-size n`: a layer keeps at most `n`
+positions, its first 4 and its most recent ones. Smaller values like `512` use
+very little RAM but give worse quality; larger ones like `4096` use more RAM for
+better quality.
 
 Long prompts are read in steps, and the step size sets how many prompt tokens
 are processed at once. Smaller steps use less peak memory while the prompt is

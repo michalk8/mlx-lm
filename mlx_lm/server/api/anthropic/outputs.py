@@ -63,7 +63,7 @@ class MessageOutput:
             start = schema.MessageStartEvent(type="message_start", message=message)
             yield _sse_event(start)
 
-            blocks = _BlockStream()
+            blocks = BlockStream()
             async for parts, update in self._parts():
                 for part in parts:
                     for event in blocks.add(part):
@@ -151,7 +151,7 @@ class MessageOutput:
         return "end_turn", None
 
 
-class _BlockStream:
+class BlockStream:
     """The content block events of a stream, made from the message parts."""
 
     def __init__(self):

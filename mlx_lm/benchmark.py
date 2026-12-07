@@ -142,6 +142,7 @@ def main():
             prompts,
             max_tokens=generation_tokens,
             prefill_step_size=args.prefill_step_size,
+            decode_concurrency=batch_size,
         ).stats
 
     if batch_size == 1:

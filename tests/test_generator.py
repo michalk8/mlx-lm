@@ -107,7 +107,7 @@ def _run_until(
         done = []
         for item in step.new_tokens:
             outputs[item.handle].append((item.tokens[0], item.logprobs))
-            if len(outputs[item.handle]) >= limits[item.handle] and not item.done:
+            if len(outputs[item.handle]) >= limits[item.handle] and not item.is_done:
                 done.append(item.handle)
         if done:
             generator.remove(done, keep=keep)
@@ -344,7 +344,7 @@ class TestGenerator(unittest.TestCase):
 
             step2 = generator.step()
             self.assertEqual(len(step2.new_tokens), 1)
-            self.assertTrue(step2.new_tokens[0].done)
+            self.assertTrue(step2.new_tokens[0].is_done)
             self.assertEqual(calls, 2)  # no wasted second decode
             self.assertEqual(len(generator), 0)
             self.assertEqual(generator.nbytes, 0)
@@ -403,12 +403,40 @@ class TestGenerator(unittest.TestCase):
 
     def test_single_sequence_model_queues_and_reuses_sequence(self) -> None:
         # DeepSeek-V4.1 holds one sequence: decode_concurrency clamps to 1.
-        with Generator(self.deepseek, decode_concurrency=4) as generator:
+        with self.assertLogs("mlx_lm.generator.core", level="WARNING"):
+            generator = Generator(self.deepseek, decode_concurrency=4)
+        with generator:
             generator.add(1, tokens=[1, 2, 3, 4])
             generator.add(2, tokens=[5, 6, 7, 8])
             outputs, _ = _run_until(generator, {1: 2, 2: 2})
             self.assertEqual(len(outputs[1]), 2)
             self.assertEqual(len(outputs[2]), 2)
+
+    def test_state_cache_batch_reuses_and_compacts_rows(self) -> None:
+        # The third takes the first's row, then leaves while the second decodes.
+        prompts = {1: [1, 2, 3, 4, 5], 2: [6, 7, 8], 3: [9, 10, 11, 12]}
+        limits = {1: 2, 2: 6, 3: 3}
+        with Generator(self.qwen3_next, decode_concurrency=2) as generator:
+            for handle, prompt in prompts.items():
+                generator.add(handle, tokens=prompt, max_tokens=limits[handle])
+            outputs, _ = _run_until(generator, limits)
+
+        for handle, prompt in prompts.items():
+            ref = _reference_tokens(self.qwen3_next, prompt, limits[handle])
+            self.assertEqual([t for t, _ in outputs[handle]], [t for t, _ in ref])
+
+    def test_one_token_prompt_joins_a_decoding_batch(self) -> None:
+        prompts = {1: [1, 2, 3, 4], 2: [5]}
+        limits = {1: 6, 2: 3}
+        with Generator(self.llama, decode_concurrency=2) as generator:
+            generator.add(1, tokens=prompts[1], max_tokens=limits[1])
+            generator.step()
+            generator.add(2, tokens=prompts[2], max_tokens=limits[2])
+            outputs, _ = _run_until(generator, limits)
+
+        for handle, prompt in prompts.items():
+            ref = _reference_tokens(self.llama, prompt, limits[handle])
+            self.assertEqual([t for t, _ in outputs[handle]], [t for t, _ in ref])
 
     def test_idle_prefill_adopts_cache_without_copy(self) -> None:
         prompt = [1, 2, 3, 4, 5, 6]
@@ -426,6 +454,20 @@ class TestGenerator(unittest.TestCase):
             self.assertEqual(len(outputs[1]), 2)
             self.assertEqual(replace.call_count, 0)
 
+    def test_decode_cache_shrinks_once_a_long_sequence_leaves(self) -> None:
+        with Generator(self.llama, decode_concurrency=2) as generator:
+            generator.add(1, tokens=[1] * 1100, max_tokens=2)
+            generator.add(2, tokens=[1, 2, 3, 4], max_tokens=40)
+            peak = 0
+            is_long_done = False
+            while not is_long_done:
+                step = generator.step()
+                peak = max(peak, generator.nbytes)
+                is_long_done = any(
+                    item.handle == 1 and item.is_done for item in step.new_tokens
+                )
+            self.assertLess(4 * generator.nbytes, peak)
+
     def test_failed_step_poisons_generator(self) -> None:
         with Generator(self.llama) as generator:
             generator.add(1, tokens=[1, 2, 3], max_tokens=2)
@@ -439,24 +481,29 @@ class TestGenerator(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "RuntimeError: boom"):
                 generator.add(2, tokens=[1, 2])
 
+    def test_failed_removal_poisons_generator(self) -> None:
+        with Generator(self.llama, prefix_cache=PrefixCache()) as generator:
+            generator.add(1, tokens=[1, 2, 3], max_tokens=4)
+            generator.step()
+            with mock.patch.object(
+                PrefixCache, "keep", side_effect=RuntimeError("boom")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "boom"):
+                    generator.remove([1])
+            with self.assertRaisesRegex(RuntimeError, "RuntimeError: boom"):
+                generator.step()
+
     def test_validation_and_close(self) -> None:
         with self.assertRaises(ValueError):
             Generator(self.llama, decode_concurrency=0)
         with self.assertRaises(ValueError):
             Generator(self.llama, prefill_step_size=0)
-        with self.assertRaises(ValueError):
-            Generator(self.llama, keep_kind="assistant")
-        with self.assertRaises(ValueError):
-            Generator(
-                self.llama,
-                prefix_cache=PrefixCache(eviction_order=("user", "system")),
-                keep_kind="assistant",
-            )
         with Generator(self.llama) as no_cache:
             for checkpoints in (
                 [(0, "system")],
                 [(4, "system")],
                 [(2, "system"), (2, "user")],
+                [(2.5, "system")],
             ):
                 with (
                     self.subTest(checkpoints=checkpoints),

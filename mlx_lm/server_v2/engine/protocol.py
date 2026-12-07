@@ -25,7 +25,7 @@ __all__ = [
 
 
 class CheckpointKind(enum.StrEnum):
-    """Where in the prompt a checkpoint is, as the cache store names it."""
+    """Where in the prompt a checkpoint is, as the prompt cache names it."""
 
     SYSTEM = "system"
     USER = "user"

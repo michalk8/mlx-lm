@@ -182,6 +182,7 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
             {"logit_bias": {size: 1.0}},
             {"state": "other"},
             {"checkpoints": ((1, "bogus"),)},
+            {"checkpoints": ((1.5, "user"),)},
         ]
         for kwargs in cases:
             with (
@@ -395,6 +396,14 @@ class TestEngine(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 [length for _, _, length in recorded], [n for n, _ in stored]
             )
+
+    async def test_without_a_prompt_cache(self):
+        engine = await self.engine(prompt_cache_size=0)
+        checkpoints = ((5, protocol.CheckpointKind.SYSTEM),)
+        for _ in range(2):
+            stream = self.submit(engine, checkpoints=checkpoints, max_tokens=4)
+            _, end = await self.collect(stream)
+            self.assertEqual(end.usage.cached_tokens, 0)
 
     async def test_close_ends_the_requests(self):
         engine = await self.engine()

@@ -1794,7 +1794,12 @@ class TestPrefixCache(unittest.TestCase):
         return cache
 
     def keep_tokens(
-        self, store: PrefixCache, tokens: Sequence[int], *, kind: str = "assistant"
+        self,
+        store: PrefixCache,
+        tokens: Sequence[int],
+        *,
+        kind: str = "assistant",
+        group: mx.distributed.Group | None = None,
     ) -> None:
         """Keep ``tokens`` in ``store``, from a one-layer cache of zeros."""
         layer = KVCache(
@@ -1804,7 +1809,7 @@ class TestPrefixCache(unittest.TestCase):
         cache.allocate_sequence()
         if tokens:
             write_zeros(cache, len(tokens))
-        store.keep(tokens, cache=cache, sequence=0, kind=kind)
+        store.keep(tokens, cache=cache, sequence=0, kind=kind, group=group)
 
     def restored_lengths(
         self, store: PrefixCache, prompts: Sequence[Sequence[int]]
@@ -1968,6 +1973,17 @@ class TestPrefixCache(unittest.TestCase):
             store = PrefixCache(max_bytes=store.nbytes)
             self.keep_tokens(store, [1, 2, 3])
             self.assertEqual(len(store), 0)
+
+    def test_ranks_count_the_largest_copy(self):
+        store = PrefixCache()
+        self.keep_tokens(store, [1, 2])
+        store = PrefixCache(max_bytes=store.nbytes)
+        # Another rank's layers take twice the bytes.
+        with mock.patch.object(
+            mx.distributed, "all_max", side_effect=lambda array, group: 2 * array
+        ):
+            self.keep_tokens(store, [1, 2], group=object())
+        self.assertEqual(len(store), 0)
 
     def test_rollback_restore_limits(self):
         with self.subTest("a copy kept after a rollback keeps its rollback room"):

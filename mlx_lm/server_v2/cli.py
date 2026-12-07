@@ -158,13 +158,13 @@ def _parser() -> argparse.ArgumentParser:
         "--prompt-cache-size",
         type=int,
         default=10,
-        help="Maximum number of entries in the prompt cache (default: 10)",
+        help="Most prompt cache entries; 0 disables it (default: %(default)s)",
     )
     parser.add_argument(
         "--prompt-cache-bytes",
         type=utils._parse_size,
         default=1 << 63,
-        help="Maximum size of the prompt cache, e.g. 8GB (default: no limit)",
+        help="Most prompt cache bytes, e.g. 8GB; 0 disables it (default: no limit)",
     )
     parser.add_argument(
         "--cache-limit",

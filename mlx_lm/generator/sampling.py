@@ -1,5 +1,6 @@
 # Copyright © 2026 Apple Inc.
 
+import math
 from collections.abc import Sequence
 
 import mlx.core as mx
@@ -9,7 +10,6 @@ from mlx_lm import sample_utils
 __all__ = [
     "TokenBuffer",
     "apply_processors",
-    "greedy",
     "sample_batch",
     "select_logprobs",
 ]
@@ -27,18 +27,13 @@ class TokenBuffer:
     def update_and_fetch(self, token: mx.array) -> mx.array:
         start = self._size
         end = start + len(token)
-        needed = ((end + self._CHUNK - 1) // self._CHUNK) * self._CHUNK
+        needed = math.ceil(end / self._CHUNK) * self._CHUNK
         if needed > self._buffer.size:
             zeros = mx.zeros(needed - self._buffer.size, dtype=mx.int32)
             self._buffer = mx.concatenate([self._buffer, zeros])
         self._buffer[start:end] = token
         self._size = end
         return self._buffer[:end]
-
-
-def greedy(logprobs: mx.array) -> mx.array:
-    """Pick the highest-probability token for each row."""
-    return mx.argmax(logprobs, axis=-1)
 
 
 def apply_processors(

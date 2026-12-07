@@ -628,13 +628,22 @@ class Worker:
         remove_drop = []
         for item in step.new_tokens:
             generation = self._generations[item.handle]
+            end = None
             for index, token in enumerate(item.tokens):
                 logprobs = (item.logprobs[index],) if item.logprobs else ()
-                keep = self._read_token(generation, token, logprobs=logprobs)
-                if keep is not None:
-                    if not item.done:
-                        (remove_keep if keep else remove_drop).append(item.handle)
+                end = self._read_token(generation, token, logprobs=logprobs)
+                if end is not None:
                     break
+
+            # A done sequence has left the generator.
+            if item.is_done:
+                assert item.handle not in self._generations
+                continue
+            match end:
+                case protocol.FinishedEvent():
+                    remove_keep.append(item.handle)
+                case protocol.FailedEvent():
+                    remove_drop.append(item.handle)
 
         if remove_keep:
             self._generator.remove(remove_keep)
@@ -647,29 +656,29 @@ class Worker:
         token: int,
         *,
         logprobs: tuple[protocol.TokenLogprob, ...],
-    ) -> bool | None:
-        """Send the text of a new token. Return None if live, else whether to keep
-        the cache."""
+    ) -> protocol.FinishedEvent | protocol.FailedEvent | None:
+        """Send the text of a new token; return the end event, if any."""
         try:
             delta, reason = generation.read_token(token)
         except Exception as e:
             _logger.exception("Request %d failed.", generation.handle)
             # The traceback frames hold the arrays of the failed step.
-            self._finish(generation, event=_failure(e.with_traceback(None)))
-            return False
+            failed = _failure(e.with_traceback(None))
+            self._finish(generation, event=failed)
+            return failed
 
         event = protocol.TokensEvent(token_ids=(token,), delta=delta, logprobs=logprobs)
         self._add_event(generation, event)
 
-        if reason is not None:
-            event = protocol.FinishedEvent(
-                reason=reason,
-                usage=generation.usage,
-                stop_string=generation.stop_string,
-            )
-            self._finish(generation, event=event)
-            return True
-        return None
+        if reason is None:
+            return None
+        finished = protocol.FinishedEvent(
+            reason=reason,
+            usage=generation.usage,
+            stop_string=generation.stop_string,
+        )
+        self._finish(generation, event=finished)
+        return finished
 
     def _finish(
         self,
@@ -719,11 +728,15 @@ def _check_request(request: protocol.Request, *, vocab_size: int) -> None:
 
     previous = 0
     for position, kind in request.checkpoints:
+        if type(position) is not int:
+            raise errors.InvalidRequestError(
+                f"Checkpoint positions are ints, not {position!r}."
+            )
         if not 0 < position < len(tokens) or position <= previous:
             raise errors.InvalidRequestError(
                 "Checkpoints must strictly increase inside the prompt."
             )
-        if kind not in protocol.CheckpointKind:
+        if kind not in tuple(protocol.CheckpointKind):
             raise errors.InvalidRequestError(f"Unknown checkpoint kind {kind!r}.")
         previous = position
 

@@ -1,8 +1,11 @@
 # Copyright © 2026 Apple Inc.
 
 import collections
+import contextlib
 import dataclasses
-from collections.abc import Mapping, Sequence
+import logging
+import types
+from collections.abc import Iterator, Mapping, Sequence
 from typing import Self
 
 import mlx.core as mx
@@ -19,6 +22,8 @@ from mlx_lm.cache import (
 from mlx_lm.generator import sampling
 
 __all__ = ["Generator", "NewTokens", "Step", "TokenLogprob"]
+
+_logger = logging.getLogger(__name__)
 
 # Periodically release unused MLX allocator buffers during non-stop decode.
 _CLEAR_CACHE_INTERVAL = 512
@@ -44,7 +49,7 @@ class NewTokens:
     tokens: tuple[int, ...]
     logprobs: tuple[TokenLogprob, ...] = ()
     # True once the sequence hit max_tokens and left the generator.
-    done: bool = False
+    is_done: bool = False
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -70,7 +75,6 @@ class Generator:
         decode_concurrency: int = 32,
         token_storage: TokenStorageFactory = DenseTokenStorage,
         prefix_cache: PrefixCache | None = None,
-        keep_kind: str | None = None,
         prefill_step_size: int = 2048,
         group: mx.distributed.Group | None = None,
     ):
@@ -82,34 +86,29 @@ class Generator:
             raise ValueError(
                 f"prefill_step_size must be at least 1, not {prefill_step_size}."
             )
-        if prefix_cache is None:
-            if keep_kind is not None:
-                raise ValueError("keep_kind needs a prefix_cache.")
-        elif keep_kind is None:
-            keep_kind = prefix_cache.kinds[0]
-        elif keep_kind not in prefix_cache.kinds:
-            raise ValueError(
-                f"The prefix cache must accept {keep_kind!r}, not only "
-                f"{prefix_cache.kinds}."
-            )
 
         self._model = model
         self._token_storage = token_storage
         self._prefix_cache = prefix_cache
-        self._keep_kind = keep_kind
+        # The kind evicted first.
+        self._keep_kind = None if prefix_cache is None else prefix_cache.kinds[0]
         self._prefill_step_size = prefill_step_size
         self._group = group
 
         probe = model.create_cache(token_storage=token_storage)
         self._max_rollback = agreed_max_rollback(probe, group=group)
-        self._decode_concurrency = (
-            decode_concurrency
-            if _agreed_all(_supports_batch(probe), group=group)
-            else 1
-        )
+        # TODO: drop once DeepSeek-V4.1's cache batches: the only one that can't.
+        is_batchable = _agreed_all(_supports_batch(probe), group=group)
+        if decode_concurrency > 1 and not is_batchable:
+            _logger.warning(
+                "The model's cache holds one sequence: decoding one at a time, "
+                "not %d.",
+                decode_concurrency,
+            )
+        self._decode_concurrency = decode_concurrency if is_batchable else 1
 
         self._stream = mx.default_stream(mx.default_device())
-        self._closed = False
+        self._is_closed = False
         self._error: str | None = None
 
         self._sequences: dict[int, LiveSequence] = {}
@@ -128,7 +127,7 @@ class Generator:
         handle: int,
         *,
         tokens: Sequence[int],
-        sampler: sample_utils.Sampler = sampling.greedy,
+        sampler: sample_utils.Sampler = sample_utils.greedy_sampler,
         logits_processors: Sequence[sample_utils.LogitsProcessor] = (),
         logprobs: int | None = None,
         max_tokens: int | None = None,
@@ -162,37 +161,33 @@ class Generator:
     def step(self) -> Step:
         """Prefill waiting sequences up to ``prefill_step_size`` and
         ``decode_concurrency``, decode every decoding sequence by one token, and
-        return what the previous step sampled. After a failed forward the
+        return what the previous step sampled. After a failed step the
         generator is unusable."""
         self._check_open()
-        try:
+        with self._record_failure():
             return self._step()
-        except BaseException as exc:
-            # Store only the message so traceback frames don't pin GPU arrays.
-            self._error = f"{type(exc).__name__}: {exc}"
-            raise
 
     def remove(self, handles: Sequence[int], *, keep: bool = True) -> None:
         """End live sequences; ignore already-ended handles. With ``keep``,
         store what their caches hold in the prefix cache."""
         self._check_open()
-        for handle in handles:
-            if handle in self._sequences:
-                self._remove_one(handle, keep=keep)
+        with self._record_failure():
+            for handle in handles:
+                if handle in self._sequences:
+                    self._remove_one(handle, keep=keep)
 
-        # Free memory and keep in prefix cache right away if nothing is decoding.
-        if not self._decode_index:
-            freed_indices = self._keep_freed()
-            if freed_indices:
-                self._decode_cache.free_sequences(freed_indices)
-            self._pending = None
-            self._cancelled.clear()
+            # With nothing decoding, keep and free right away.
+            if not self._decode_index:
+                if freed_indices := self._keep_freed():
+                    self._decode_cache.free_sequences(freed_indices)
+                self._pending = None
+                self._cancelled.clear()
 
     def close(self) -> None:
         """Synchronize the stream and release active caches."""
-        if self._closed:
+        if self._is_closed:
             return
-        self._closed = True
+        self._is_closed = True
         try:
             mx.synchronize(self._stream)
         finally:
@@ -208,7 +203,12 @@ class Generator:
     def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> None:
         del exc_type, exc_val, exc_tb
         self.close()
 
@@ -242,16 +242,28 @@ class Generator:
         return total
 
     def _check_open(self) -> None:
-        if self._closed:
+        if self._is_closed:
             raise ValueError("The generator is closed.")
         if self._error is not None:
             raise RuntimeError(f"The generator failed: {self._error}")
+
+    @contextlib.contextmanager
+    def _record_failure(self) -> Iterator[None]:
+        """A failure inside leaves the generator unusable."""
+        try:
+            yield
+        except BaseException as exc:
+            # Store only the message so traceback frames don't pin GPU arrays.
+            self._error = f"{type(exc).__name__}: {exc}"
+            raise
 
     def _validate_checkpoints(
         self, checkpoints: Sequence[tuple[int, str]], prompt_length: int
     ) -> dict[int, str]:
         previous = 0
         for position, _ in checkpoints:
+            if type(position) is not int:
+                raise ValueError(f"Checkpoint positions are ints, not {position!r}.")
             if not 0 < position < prompt_length:
                 raise ValueError(
                     f"Checkpoint at {position} must fall inside a prompt of "
@@ -408,6 +420,7 @@ class Generator:
     ) -> bool:
         if prompt_end == 0:
             cache = self._ensure_decode_cache()
+            self._reserve_decode((handle,))
             index = cache.allocate_sequence()
             num_cached = 0
         else:
@@ -424,7 +437,7 @@ class Generator:
             )
             if matched != prompt_end:
                 return False
-            cache.reserve(_reserved_length(sequence))
+            self._reserve_decode((handle,))
             index, num_cached = self._prefix_cache.restore(
                 prefix, cache=cache, group=self._group
             )
@@ -494,16 +507,13 @@ class Generator:
         for handle in joining:
             self._prepare_for_decode(self._sequences[handle])
 
-        # Order longest first so the decode cache grows at most once.
-        ordered = sorted(
-            joining,
-            key=lambda handle: self._sequences[handle].cache.lengths[0],
-            reverse=True,
-        )
+        # Before rows move: grow at most once, shrink once long sequences leave.
+        if self._decode_cache is not None:
+            self._reserve_decode(joining)
 
-        reused = min(len(freed_indices), len(ordered))
+        reused = min(len(freed_indices), len(joining))
         if reused:
-            self._place_sequences(freed_indices[:reused], ordered[:reused])
+            self._place_sequences(freed_indices[:reused], joining[:reused])
 
         extra_freed = freed_indices[reused:]
         if extra_freed:
@@ -514,7 +524,7 @@ class Generator:
                 for handle, index in self._decode_index.items()
             }
 
-        extra_joining = ordered[reused:]
+        extra_joining = joining[reused:]
         if not extra_joining:
             return
 
@@ -529,12 +539,11 @@ class Generator:
             return
 
         decode_cache = self._ensure_decode_cache()
+        self._reserve_decode(extra_joining)
         targets = decode_cache.allocate_sequences(num_sequences=len(extra_joining))
         self._place_sequences(targets, extra_joining)
 
     def _place_sequences(self, targets: Sequence[int], handles: Sequence[int]) -> None:
-        length = max(_reserved_length(self._sequences[handle]) for handle in handles)
-        self._decode_cache.reserve(length)
         for index, handle in zip(targets, handles, strict=True):
             sequence = self._sequences[handle]
             self._decode_cache.replace_sequences(
@@ -542,6 +551,15 @@ class Generator:
             )
             sequence.cache = None
             self._decode_index[handle] = index
+
+    def _reserve_decode(self, joining: Sequence[int]) -> None:
+        """Reserve decode-cache slots for the decoding sequences and ``joining``."""
+        handles = [*self._decode_index, *joining]
+        if handles:
+            length = max(
+                _reserved_length(self._sequences[handle]) for handle in handles
+            )
+            self._decode_cache.reserve(length)
 
     def _prepare_for_decode(self, sequence: "LiveSequence") -> None:
         if sequence.processors:
@@ -609,9 +627,9 @@ class Generator:
                 continue
 
             token_id = token_ids[index]
-            done = handle in completed
+            is_done = handle in completed
             # A completed sequence's last sample is never fed, so it isn't in the cache.
-            if keep_history and not done:
+            if keep_history and not is_done:
                 self._sequences[handle].generated.append(token_id)
 
             token_logprobs = ()
@@ -626,7 +644,7 @@ class Generator:
                     handle=handle,
                     tokens=(token_id,),
                     logprobs=token_logprobs,
-                    done=done,
+                    is_done=is_done,
                 )
             )
         return tuple(results)
@@ -681,10 +699,7 @@ def _agreed_all(flag: bool, *, group: mx.distributed.Group | None) -> bool:
     if group is None:
         return flag
 
-    # On the CPU, so as not to wait for work queued on the GPU.
-    agreed = mx.distributed.all_min(
-        mx.array(flag, dtype=mx.int32), group=group, stream=mx.cpu
-    )
+    agreed = mx.distributed.all_min(mx.array(flag, dtype=mx.int32), group=group)
     return bool(agreed.item())
 
 

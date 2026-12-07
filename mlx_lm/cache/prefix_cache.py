@@ -220,14 +220,13 @@ def agreed_max_rollback(
         return limit
 
     offered = _NO_ROLLBACK_LIMIT if limit is None else limit
-    # On the CPU, so as not to wait for the work queued on the GPU.
     agreed = mx.distributed.all_min(
-        mx.array(offered, dtype=mx.int64), group=group, stream=mx.cpu
+        mx.array(offered, dtype=mx.int64), group=group
     ).item()
     return None if agreed == _NO_ROLLBACK_LIMIT else agreed
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, eq=False)
 class CacheEntry:
     """A kept copy: what each storage keeps of the sequence, the longest the
     sequence had been, which bounds its rollbacks, its size and its kind."""
@@ -372,7 +371,7 @@ class TokenTrie:
         return match
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(eq=False)
 class TrieNode:
     children: dict[int, "TrieNode"] = dataclasses.field(default_factory=dict)
     # With an entry, the tokens that lead here.
@@ -380,7 +379,7 @@ class TrieNode:
     entry: CacheEntry | None = None
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, eq=False)
 class TrieMatch:
     """A kept copy that serves a prompt: its tokens, the copy, and how many of
     the prompt's tokens it serves."""
@@ -399,10 +398,7 @@ def _agreed_size(
     if group is None:
         return nbytes
 
-    # On the CPU, so as not to wait for the work queued on the GPU.
-    agreed = mx.distributed.all_max(
-        mx.array(nbytes, dtype=mx.int64), group=group, stream=mx.cpu
-    )
+    agreed = mx.distributed.all_max(mx.array(nbytes, dtype=mx.int64), group=group)
     return agreed.item()
 
 

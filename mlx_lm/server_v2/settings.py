@@ -52,7 +52,7 @@ class GenerationParams:
     config=pydantic.ConfigDict(strict=True, extra="forbid"),
 )
 class EngineConfig:
-    """The engine's limits: the context, the rows, the prefill and the cache store."""
+    """The engine's limits: the context, the rows, the prefill and the prompt cache."""
 
     context_length: Annotated[int, pydantic.Field(ge=2)] | None = None
     max_tokens: int = pydantic.Field(8192, ge=1)

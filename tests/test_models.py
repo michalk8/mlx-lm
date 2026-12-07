@@ -11,7 +11,13 @@ import mlx.nn as nn
 import numpy as np
 from mlx.utils import tree_flatten, tree_map
 
-from mlx_lm.cache import DenseTokenStorage, KVCache, ModelCache, make_token_storage
+from mlx_lm.cache import (
+    DenseTokenStorage,
+    KVCache,
+    ModelCache,
+    TokenStorageFactory,
+    make_token_storage,
+)
 from mlx_lm.kernels.gated_delta import gated_delta_kernel
 from mlx_lm.layers import rope as rope_layers
 from mlx_lm.layers.recurrent import (
@@ -186,7 +192,7 @@ class TestModels(unittest.TestCase):
         *,
         batch_size: int = 1,
         window: int | None = None,
-        token_storage=DenseTokenStorage,
+        token_storage: TokenStorageFactory = DenseTokenStorage,
     ) -> ModelCache:
         layer = KVCache(
             num_heads=num_heads,
@@ -201,7 +207,7 @@ class TestModels(unittest.TestCase):
 
     def test_quantized_sdpa(self):
         cache = self._single_layer_cache(1, 32)
-        quant_storage = make_token_storage(bits=8, group_size=32, quantize_from=256)
+        quant_storage = make_token_storage(bits=8, group_size=32)
         quant_cache = self._single_layer_cache(1, 32, token_storage=quant_storage)
 
         k = 1e-1 * mx.random.normal(shape=(1, 1, 256, 32))
@@ -218,7 +224,9 @@ class TestModels(unittest.TestCase):
         k_up, v_up = handle.update_and_fetch(k, v)
         qk_up, qv_up = quant_handle.update_and_fetch(k, v)
 
-        q = 1e-1 * mx.random.normal(shape=(1, 4, 257, 32))
+        # Fewer queries than the 257 keys, so "causal" offsets them, and fewer
+        # than 256, so the quantized kernel runs.
+        q = 1e-1 * mx.random.normal(shape=(1, 4, 16, 32))
 
         mask = "causal"
         out = handle.attention(q, k_up, v_up, scale=1.0, mask=mask)
@@ -402,6 +410,7 @@ class TestModels(unittest.TestCase):
         model(
             mx.array([short]), cache=short_cache.allocate_tokens(num_tokens=len(short))
         )
+
         long_cache = model.create_cache()
         long_cache.allocate_sequence()
         model(mx.array([long]), cache=long_cache.allocate_tokens(num_tokens=len(long)))

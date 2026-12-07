@@ -389,6 +389,9 @@ def generate_step(
         )
 
     tokens = None
+    total_prompt_tokens = (
+        len(input_embeddings) if input_embeddings is not None else len(prompt)
+    )
 
     # A first forward that reads arrays made on another stream is slower.
     with mx.stream(stream):
@@ -406,13 +409,12 @@ def generate_step(
                 "token storage it was made with: give max_kv_size and kv_bits "
                 "to that instead."
             )
+
         _continue_one_sequence(prompt_cache)
-        num_prompt = (
-            len(input_embeddings) if input_embeddings is not None else len(prompt)
-        )
+
         # Room for the prompt and the first new tokens.
         num_new = _reserved_new_tokens(max_tokens)
-        prompt_cache.reserve(prompt_cache.lengths[0] + num_prompt + num_new)
+        prompt_cache.reserve(prompt_cache.lengths[0] + total_prompt_tokens + num_new)
 
     prompt_progress_callback = prompt_progress_callback or (lambda *_: None)
 
@@ -455,9 +457,6 @@ def generate_step(
             return sampled, logprobs.squeeze(0)
 
     with mx.stream(stream):
-        total_prompt_tokens = (
-            len(input_embeddings) if input_embeddings is not None else len(prompt)
-        )
         prompt_processed_tokens = 0
         prompt_progress_callback(prompt_processed_tokens, total_prompt_tokens)
         while total_prompt_tokens - prompt_processed_tokens > 1:
@@ -900,7 +899,7 @@ def _build_trie(markers: Sequence[str]) -> dict:
         node = trie
         for depth, char in enumerate(marker, 1):
             node = node.setdefault(char, {"__depth__": depth})
-        node["__match__"] = (tuple(marker), idx)
+        node["__match__"] = (marker, idx)
 
     # BFS to set failure links and propagate matches.
     queue = deque()
@@ -1057,7 +1056,7 @@ class TextStateMachine:
                     delta = self._add(delta, before)
                     delta = self._move(delta, self._next[match[1]])
                     if self.stopped:
-                        self._stop_word = "".join(match[0])
+                        self._stop_word = match[0]
                     begin = i + 1
             end = len(text) - self._node.get("__depth__", 0)
             delta = self._add(delta, text[begin:end])

@@ -21,7 +21,6 @@ __all__ = [
 class Step3p5Model(nn.Module):
     def __init__(self, args: ModelArgs):
         super().__init__()
-        self.args = args
         self.vocab_size = args.vocab_size
 
         self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)

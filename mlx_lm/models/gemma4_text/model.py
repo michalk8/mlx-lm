@@ -188,7 +188,7 @@ class Gemma4TextModel(nn.Module):
     def _make_masks(self, *, cache: ModelCacheHandle) -> list[Mask | None]:
         mask = {}
         masks = []
-        for l, prev_idx in zip(self.layers, self.previous_kvs):
+        for l, prev_idx in zip(self.layers, self.previous_kvs, strict=True):
             if l.layer_type not in mask:
                 mask[l.layer_type] = cache[prev_idx].make_mask()
             masks.append(mask[l.layer_type])

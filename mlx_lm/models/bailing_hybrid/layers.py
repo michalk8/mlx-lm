@@ -220,8 +220,7 @@ def recurrent_gla(
 
     if L == 1:
         exp_g = mx.exp(g)[:, None, None].astype(h.dtype)
-        y, h_t = _recurrent_gla_step(q * scale, k, v, h, exp_g)
-        return y, h_t
+        return _recurrent_gla_step(q * scale, k, v, h, exp_g)
 
     # exp(|g| C / 2) must stay in float32 and |g| < 1, so 176 is the ceiling.
     C = min(chunk, L, 128)

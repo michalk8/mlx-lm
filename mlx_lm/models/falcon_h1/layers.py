@@ -173,6 +173,7 @@ class FalconH1Mixer(nn.Module):
         )
         B = B.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
         C = C.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
+
         y, state = ssm_update(
             hidden_states,
             self.A_log,
@@ -269,8 +270,8 @@ class FalconH1DecoderLayer(nn.Module):
         self,
         h: mx.array,
         *,
+        mask: Mask | None = None,
         cache: tuple[StateCacheHandle, KVCacheHandle],
-        attn_mask: Mask | None = None,
     ) -> mx.array:
 
         residual = h
@@ -280,7 +281,7 @@ class FalconH1DecoderLayer(nn.Module):
 
         attn_h = self.self_attn(
             h,
-            mask=attn_mask,
+            mask=mask,
             cache=cache[1],
         )
 

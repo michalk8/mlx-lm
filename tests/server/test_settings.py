@@ -101,7 +101,8 @@ class TestSettings(unittest.TestCase):
             quantized_kv_start=0,
         )
         cases = [{"context_length": 1}, {"decode_concurrency": 0}]
-        # MLX doesn't quantize to 7 bits or in groups of 16.
+        # MLX doesn't quantize to 7 bits or in groups of 16; the start can't be
+        # negative.
         cases += [{"kv_bits": 7}, {"kv_group_size": 16}, {"quantized_kv_start": -1}]
         for kwargs in cases + [{"prefill_step_size": 0}]:
             with self.subTest(**kwargs), self.assertRaises(pydantic.ValidationError):

@@ -14,6 +14,7 @@ __all__ = [
     "SPARSE_QUERY_BLOCK",
     "blocked_topk",
     "fused_sparse_attention",
+    "head_sum",
     "min_context",
     "sparse_attention",
 ]

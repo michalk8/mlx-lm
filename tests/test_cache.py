@@ -463,6 +463,7 @@ class TestCache(unittest.TestCase):
         cache = self.llama.create_cache()
         cache.allocate_sequence()
         self.assertEqual(cache.allocate_tokens(num_tokens=4)[1].make_mask(), "causal")
+
         cache = self.llama.create_cache()
         cache.allocate_sequence()
         mask = cache.allocate_tokens(num_tokens=5)[1].make_mask()

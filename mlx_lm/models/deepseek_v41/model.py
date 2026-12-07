@@ -172,9 +172,7 @@ class TextModel(PipelineMixin, nn.Module):
         rank, size = self.pipeline_rank, self.pipeline_size
         shared = {}
         if rank < size - 1:
-            streams, pre_mix = self._receive(
-                streams, start_pos=start_pos, cache=cache[0], shared=shared
-            )
+            streams, pre_mix = self._receive(streams, cache=cache[0], shared=shared)
 
         for layer, layer_cache in zip(layers, cache, strict=True):
             streams, pre_mix = layer(
@@ -200,12 +198,12 @@ class TextModel(PipelineMixin, nn.Module):
         self,
         like: mx.array,
         *,
-        start_pos: int,
         cache: CompressedCacheHandle,
         shared: dict[str, Optional[mx.array]],
     ) -> tuple[mx.array, mx.array]:
         """Receive the streams and pre_mix, and put the shared state in `shared`."""
         batch, length = like.shape[:2]
+        start_pos = cache.offset
         layout = _layout(
             self.args, self._shared_in, batch, length, start_pos, like.dtype
         )

@@ -446,12 +446,13 @@ class TestGenerate(unittest.TestCase):
 
     def test_batch_generate_stops_a_sequence_at_eos(self):
         prompts = [[1, 2, 3], [4, 5, 6, 7]]
-        eos = next(iter(self.tokenizer.eos_token_ids))
+        eos_ids = mx.array(sorted(self.tokenizer.eos_token_ids))
 
         def third_is_eos(tokens: mx.array, logits: mx.array) -> mx.array:
-            # The first prompt's third new token, after 3 + 2 tokens.
+            # No EOS but the first prompt's third new token, after 3 + 2 tokens.
+            logits = logits.at[..., eos_ids].add(-1e4)
             if tokens[0].item() == 1 and tokens.size == 5:
-                return logits.at[..., eos].add(1e4)
+                return logits.at[..., eos_ids[0]].add(2e4)
             return logits
 
         response = batch_generate(

@@ -118,6 +118,7 @@ class Mamba2Block(nn.Module):
         )
         B = B.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
         C = C.reshape(batch_size, seq_len, self.n_groups, self.ssm_state_size)
+
         y, state = ssm_update(
             hidden_states,
             self.A_log,

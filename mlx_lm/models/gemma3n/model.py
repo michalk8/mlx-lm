@@ -131,6 +131,7 @@ class LanguageModel(nn.Module):
         h = mx.stack(h_list, axis=0)
         mags = mx.mean(h[1:] ** 2, axis=-1, keepdims=True) ** 0.5
         h[1:] = h[1:] * (target_magnitude / mx.maximum(mags, mx.finfo(h0.dtype).min))
+
         # A KV-shared layer gets the keys and values of the layer whose cache it
         # shares as an argument, which gradient checkpointing differentiates.
         sources = set(self.layer_idx_to_cache_idx[self.first_kv_shared_layer_idx :])

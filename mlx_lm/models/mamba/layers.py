@@ -66,37 +66,37 @@ class MambaBlock(nn.Module):
         )
 
     def __call__(self, x: mx.array, *, cache: StateCacheHandle) -> mx.array:
-        conv_cache, state_cache = cache[0], cache[1]
+        conv_state, ssm_state = cache[0], cache[1]
 
-        output, (new_conv_cache, new_state_cache) = self._process_sequence(
-            x, conv_cache=conv_cache, state_cache=state_cache
+        output, (new_conv_state, new_ssm_state) = self._process_sequence(
+            x, conv_state=conv_state, ssm_state=ssm_state
         )
 
-        cache[0] = new_conv_cache
-        cache[1] = new_state_cache
+        cache[0] = new_conv_state
+        cache[1] = new_ssm_state
 
         return output
 
     def _process_sequence(
-        self, x: mx.array, *, conv_cache: mx.array, state_cache: mx.array
+        self, x: mx.array, *, conv_state: mx.array, ssm_state: mx.array
     ) -> tuple[mx.array, tuple[mx.array, mx.array]]:
         _, L, _ = x.shape
         xz = self.in_proj(x)
         x, z = xz.split(indices_or_sections=2, axis=-1)
         K = self.conv_kernel_size
-        x_full = mx.concatenate([conv_cache, x], axis=1)
+        x_full = mx.concatenate([conv_state, x], axis=1)
         conv_out = self.conv1d(x_full)
-        new_conv_cache = x_full[:, -(K - 1) :, :]
+        new_conv_state = x_full[:, -(K - 1) :, :]
         x = nn.silu(conv_out)
         A = -mx.exp(self.A_log)
-        current_state = state_cache
+        current_state = ssm_state
         y = []
         for t in range(L):
             y_t, current_state = self.ssm_step(x[:, t], A, current_state)
             y.append(y_t)
         y = mx.stack(y, axis=1)
         z = self.out_proj(swiglu(z, y))
-        return z, (new_conv_cache, current_state)
+        return z, (new_conv_state, current_state)
 
     def ssm_step(self, x, A, state):
         D = self.D

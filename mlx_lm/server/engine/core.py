@@ -484,6 +484,7 @@ class Worker:
                     protocol.CheckpointKind.SYSTEM,
                 ),
             )
+
         token_storage = make_token_storage(
             bits=self._config.kv_bits,
             group_size=self._config.kv_group_size,

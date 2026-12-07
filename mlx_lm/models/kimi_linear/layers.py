@@ -1,6 +1,6 @@
 # Copyright © 2025 Apple Inc.
 
-from typing import Optional, Tuple
+from typing import Optional
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -61,7 +61,7 @@ class ShortConv1d(nn.Module):
             padding=0,
         )
 
-    def __call__(self, x: mx.array, state: mx.array) -> Tuple[mx.array, mx.array]:
+    def __call__(self, x: mx.array, state: mx.array) -> tuple[mx.array, mx.array]:
         conv_input = mx.concatenate([state, x], axis=1)
         out = nn.silu(self.conv(conv_input))
         n_keep = self.kernel_size - 1
@@ -268,7 +268,7 @@ def _group_expert_select(
     routed_scaling_factor: float,
     renormalize: bool,
     score_function: str,
-) -> Tuple[mx.array, mx.array]:
+) -> tuple[mx.array, mx.array]:
     if score_function == "sigmoid":
         scores = mx.sigmoid(gates)
     elif score_function == "softmax":

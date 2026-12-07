@@ -50,6 +50,7 @@ class Llama4TextModel(nn.Module):
         query_chunks = (query_positions // chunk_size)[:, :, None]
         key_chunks = (key_positions // chunk_size)[:, None, :]
         same_chunk = (key_chunks == query_chunks)[:, None]
+
         mask = first.make_mask(return_array=True)
         if mask is None:
             return same_chunk

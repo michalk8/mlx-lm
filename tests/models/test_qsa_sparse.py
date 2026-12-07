@@ -68,7 +68,7 @@ def stock_mask(indexer, x, cache):
     q = qk[..., :split].reshape(B, S, indexer.n_heads, indexer.head_dim)
     raw_k = qk[..., split:].reshape(B, S, indexer.head_dim)
     handle = cache.allocate_tokens(num_tokens=S)[0]
-    offset = int(handle.offset.item())
+    offset = handle.offset
     (raw_k,) = handle.update_and_fetch(raw_k[:, None])
     raw_k = raw_k[:, 0]
     kv_len = raw_k.shape[1]
@@ -96,7 +96,9 @@ def stock_mask(indexer, x, cache):
     return (keep[..., :kv_len] | own)[:, None]
 
 
-def make_index_caches(indexer, dtype):
+def make_index_caches(
+    indexer: layers.QSAIndexer, dtype: mx.Dtype
+) -> tuple[ModelCache, ModelCache, KeyCache, KeyCache]:
     """Stock and indexer KeyCache ModelCaches for one sequence."""
     kwargs = {
         "num_heads": 1,
@@ -164,13 +166,13 @@ class TestQSASparse(unittest.TestCase):
 
     def test_selection_matches_stock(self):
         # The indexer picks the keys of the stock indexer: chunks across block edges,
-        # few key blocks per top-k step (1: fewer than k), trims to a block edge and
-        # into a block, and a call without a cache. Its block-key cache holds the
+        # few key blocks per top-k step (1: fewer than k), rollbacks to a block edge
+        # and into a block, and a call without a cache. Its block-key cache holds the
         # stock block keys (on the CPU, the float32 RMSNorm result changes with the
         # row count).
-        # Chunk sizes; "trim n" trims n tokens; "keys" checks the block keys.
-        steps = [7, 1, 5, 3, 1, 1, 1, 22, 2, 1, 1, 17, "keys", "trim 6", 9, 1, 1, 1]
-        steps += ["keys", "trim 7", 2, 1, 6, "keys"]
+        # Chunk sizes; "rollback n" rolls back n tokens; "keys" checks the block keys.
+        steps = [7, 1, 5, 3, 1, 1, 1, 22, 2, 1, 1, 17, "keys", "rollback 6"]
+        steps += [9, 1, 1, 1, "keys", "rollback 7", 2, 1, 6, "keys"]
         for device, dtype, key_block in product(
             self.devices(), (mx.float32, mx.float16, mx.bfloat16), (4096, 3, 1)
         ):
@@ -180,10 +182,10 @@ class TestQSASparse(unittest.TestCase):
                 indexer, dtype
             )
             for i, n in enumerate(steps):
-                if isinstance(n, str) and n.startswith("trim"):
-                    trim_n = int(n[5:])
-                    stock.rollback((trim_n,))
-                    idx_cache.rollback((trim_n,))
+                if isinstance(n, str) and n.startswith("rollback"):
+                    count = int(n.split()[1])
+                    stock.rollback((count,))
+                    idx_cache.rollback((count,))
                     continue
                 if n == "keys":
                     length = idx_cache.lengths[0]

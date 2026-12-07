@@ -126,13 +126,13 @@ class Attention(nn.Module):
         q = self.rope(q, offset=offset)
         k = self.rope(k, offset=offset)
 
+        k, v = kv_cache.update_and_fetch(k, v)
+
         if self.is_sparse_attn:
             index_cache = cache[1]
             mask = self._block_mask(x, mask=mask, cache=index_cache)
-        k, v = kv_cache.update_and_fetch(k, v)
-        # Keep the indexer cache in the graph: below the block budget nothing
-        # consumes its keys. Metal buffers are exhausted on long generations.
-        if self.is_sparse_attn:
+            # Keep the indexer cache in the graph: below the block budget nothing
+            # consumes its keys. Metal buffers are exhausted on long generations.
             kv_cache.depends_on(*index_cache.keys)
 
         out = kv_cache.attention(q, k, v, scale=self.scale, mask=mask)

@@ -94,7 +94,7 @@ class Attention(nn.Module):
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.attn_resid(output)
 
-    def _rope(self, x: mx.array, offset: int | mx.array) -> mx.array:
+    def _rope(self, x: mx.array, offset: mx.array) -> mx.array:
         return mx.fast.rope(
             x,
             dims=self.head_dim,

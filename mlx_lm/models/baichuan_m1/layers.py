@@ -77,6 +77,7 @@ class Attention(nn.Module):
         cache: tuple[StateCacheHandle, KVCacheHandle],
     ) -> mx.array:
         B, L, D = x.shape
+        conv_cache, kv_cache = cache
 
         proj = self.W_pack(x)
         q, k, v = mx.split(proj, (D, D + self.num_kv_heads * self.head_dim), axis=-1)
@@ -87,16 +88,16 @@ class Attention(nn.Module):
 
         k_init = k
         v_init = v
-        k = self._custom_convolution(k, self.conv_k, state=cache[0][0])
-        v = self._custom_convolution(v, self.conv_v, state=cache[0][1])
-        q = self.rope(q, offset=cache[1].offset)
-        k = self.rope(k, offset=cache[1].offset)
+        k = self._custom_convolution(k, self.conv_k, state=conv_cache[0])
+        v = self._custom_convolution(v, self.conv_v, state=conv_cache[1])
+        conv_cache[0] = k_init[:, :, -1:, :]
+        conv_cache[1] = v_init[:, :, -1:, :]
 
-        k, v = cache[1].update_and_fetch(k, v)
-        cache[0][0] = k_init[:, :, -1:, :]
-        cache[0][1] = v_init[:, :, -1:, :]
+        q = self.rope(q, offset=kv_cache.offset)
+        k = self.rope(k, offset=kv_cache.offset)
+        k, v = kv_cache.update_and_fetch(k, v)
 
-        out = cache[1].attention(q, k, v, scale=self.scale, mask=mask)
+        out = kv_cache.attention(q, k, v, scale=self.scale, mask=mask)
         out = out.transpose(0, 2, 1, 3).reshape(B, L, -1)
         return self.o_proj(out)
 

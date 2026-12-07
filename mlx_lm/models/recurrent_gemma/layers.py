@@ -41,10 +41,10 @@ class Conv1d(nn.Module):
         self.weight = mx.zeros((channels, kernel_size, 1))
         self.bias = mx.zeros((channels,))
 
-    def __call__(self, x: mx.array, *, cache: mx.array) -> tuple[mx.array, mx.array]:
+    def __call__(self, x: mx.array, *, state: mx.array) -> tuple[mx.array, mx.array]:
         groups, K, _ = self.weight.shape
 
-        x = mx.concatenate([cache, x], axis=1)
+        x = mx.concatenate([state, x], axis=1)
 
         y = mx.conv_general(x, self.weight, groups=groups)
         y = y + self.bias
@@ -99,7 +99,7 @@ class RGLRU(nn.Module):
         self.recurrent_gate_bias = mx.zeros((self.num_heads, self.head_dim))
 
     def __call__(
-        self, x: mx.array, *, cache: mx.array, offset: mx.array
+        self, x: mx.array, *, h0: mx.array, offset: mx.array
     ) -> tuple[mx.array, mx.array]:
         B, L, _ = x.shape
 
@@ -131,7 +131,7 @@ class RGLRU(nn.Module):
         y, last_h = rnn_scan(
             x=normalized_x,
             a=a,
-            h0=cache,
+            h0=h0,
         )
 
         return y, last_h
@@ -171,8 +171,8 @@ class RecurrentBlock(nn.Module):
 
         # x branch.
         x = self.linear_x(x)
-        x, cache[0] = self.conv_1d(x=x, cache=cache[0])
-        x, cache[1] = self.rg_lru(x=x, cache=cache[1], offset=cache.offset)
+        x, cache[0] = self.conv_1d(x=x, state=cache[0])
+        x, cache[1] = self.rg_lru(x=x, h0=cache[1], offset=cache.offset)
 
         x = x * y
         x = self.linear_out(x)

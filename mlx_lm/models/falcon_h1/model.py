@@ -55,10 +55,10 @@ class FalconH1Model(nn.Module):
 
         h = self.embed_tokens(inputs)
 
-        attn_mask = cache[0][1].make_mask()
+        mask = cache[0][1].make_mask()
 
         for layer, c in zip(self.layers, cache):
-            h = layer(h, cache=c, attn_mask=attn_mask)
+            h = layer(h, mask=mask, cache=c)
 
         return self.final_layernorm(h)
 

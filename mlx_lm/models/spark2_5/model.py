@@ -18,7 +18,6 @@ __all__ = [
 class Spark2_5Model(nn.Module):
     def __init__(self, args: ModelArgs):
         super().__init__()
-        self.args = args
         self.embedding = nn.Embedding(args.vocab_size, args.hidden_size)
         self.layers = [
             TransformerBlock(args, layer_idx)
